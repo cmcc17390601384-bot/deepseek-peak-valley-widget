@@ -1,0 +1,329 @@
+'use strict';
+/* 主界面：224x128 逻辑分辨率，整数倍放大到窗口 */
+(function () {
+  const W = 224, H = 128;
+  const P = () => window.Pixel;
+  const PAL = window.Pixel.PAL;
+
+  const canvas = document.getElementById('screen');
+  const off = document.createElement('canvas');
+  off.width = W; off.height = H;
+  const o = off.getContext('2d');
+  o.imageSmoothingEnabled = false;
+
+  const STEPS = [250, 500, 1000, 2000, 5000, 10000, 30000];
+
+  const S = { view: null, cfg: null, fullCfg: {}, scale: 3, hit: [], timer: null, settingsOpen: false };
+
+  /* ---------------- 画布缩放 ---------------- */
+  function setScale(scale) {
+    S.scale = Math.max(1, Math.min(6, scale | 0));
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(W * S.scale * dpr);
+    canvas.height = Math.round(H * S.scale * dpr);
+    canvas.style.width = W * S.scale + 'px';
+    canvas.style.height = H * S.scale + 'px';
+    canvas.getContext('2d').imageSmoothingEnabled = false;
+    const stage = document.getElementById('stage');
+    stage.style.width = W * S.scale + 'px';
+    stage.style.height = H * S.scale + 'px';
+    document.getElementById('dragbar').style.height = Math.round(18 * S.scale) + 'px';
+  }
+
+  /* ---------------- 工具 ---------------- */
+  const p2 = (n) => String(n).padStart(2, '0');
+  function fmtTokens(n) {
+    if (!Number.isFinite(n) || n <= 0) return '0';
+    if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+    if (n >= 1e10) return (n / 1e8).toFixed(0) + '亿';
+    return Math.round(n).toLocaleString('en-US');
+  }
+  /** 页脚用的紧凑写法 */
+  function fmtCompact(n) {
+    if (!Number.isFinite(n) || n <= 0) return '0';
+    if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿';
+    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+    return String(Math.round(n));
+  }
+  function fmtMoney(v, dec) {
+    if (!Number.isFinite(v)) return '--';
+    return v.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  }
+  const moneySign = (cur) => (cur === 'USD' ? '$' : '¥');
+
+  function errText(b) {
+    if (!b) return 'INIT';
+    if (b.ok) return '';
+    const map = {
+      NO_API_KEY: '未配置 KEY',
+      AUTH_FAIL: 'KEY 无效',
+      TIMEOUT: '请求超时',
+      NET_ERROR: '网络错误',
+      '尚未同步': '同步中…',
+    };
+    return map[b.error] || String(b.error || '错误');
+  }
+
+  function estimatedTokens(spend, cfg, isOff) {
+    const pr = (cfg && cfg.price) || {};
+    const inP = Number(pr.in) || 2, outP = Number(pr.out) || 8;
+    const factor = isOff ? (Number(pr.offPeakFactor) || 0.5) : 1;
+    const blended = (0.7 * inP + 0.3 * outP) * factor / 1e6;
+    if (!(blended > 0) || !(spend > 0)) return 0;
+    return spend / blended;
+  }
+
+  const addHit = (x, y, w, h, action) => S.hit.push({ x, y, w, h, action });
+
+  /* ---------------- 绘制 ---------------- */
+  /* 静态层（外壳/标题栏底/面板/标签/按钮）只画一次，之后每帧只叠动态内容 */
+  let bgCanvas = null;
+
+  function buildBackground() {
+    const { text, rect, hline, vline, dither, inset, button, icon } = P();
+    const b = document.createElement('canvas');
+    b.width = W; b.height = H;
+    const g = b.getContext('2d');
+    g.imageSmoothingEnabled = false;
+
+    /* 外壳 */
+    rect(g, 0, 0, W, H, PAL.black);
+    rect(g, 1, 1, W - 2, H - 2, PAL.silver);
+    rect(g, 2, 2, W - 4, H - 4, PAL.navy);
+    hline(g, 2, H - 3, W - 4, PAL.gray);
+    vline(g, W - 3, 2, H - 4, PAL.gray);
+    hline(g, 2, 2, W - 4, PAL.white);
+    vline(g, 2, 2, H - 4, PAL.white);
+
+    /* 标题栏底 3..17 */
+    dither(g, 3, 3, W - 6, 14, PAL.plum, PAL.plumDark);
+    hline(g, 3, 17, W - 6, PAL.black);
+    vline(g, 3, 3, 14, PAL.pink);
+    text(g, 'DEEPSEEK', 26, 4, PAL.white, 12, { shadow: PAL.plumDark });
+    text(g, '峰谷终端', 92, 4, PAL.peach, 12, { shadow: PAL.plumDark });
+
+    /* HERO 面板 */
+    inset(g, 4, 18, W - 8, 39, { fill: PAL.deep });
+
+    /* 分割线 */
+    dither(g, 6, 58, W - 12, 1, PAL.gray, PAL.black);
+    dither(g, 6, 108, W - 12, 1, PAL.gray, PAL.black);
+
+    /* 固定标签 */
+    icon(g, 'coin', 6, 64, PAL.yellow, 1);
+    text(g, '余额', 17, 61, PAL.blue, 12);
+    text(g, '今日 TOKEN', 8, 78, PAL.blue, 12);
+    text(g, '今日开销', 8, 93, PAL.blue, 12);
+    text(g, '刷新', 6, 110, PAL.lavender, 12);
+
+    /* 设置按钮（位置固定） */
+    button(g, W - 22, 109, 14, 12, '');
+    icon(g, 'gear', W - 20, 110, PAL.white, 2);
+    return b;
+  }
+
+  function draw() {
+    const { text, run, rect, dither, button, icon, scanlines, width, art } = P();
+    const now = Date.now();
+    const d = new Date(now);
+    const cfg = S.cfg || { refreshMs: 1000, apiPollMs: 30000, offPeak: [['00:30', '08:30']], price: {} };
+    const v = S.view;
+    const phase = window.Schedule.phase(cfg.offPeak, d);
+    const isOff = phase.off;
+    const accent = isOff ? PAL.green : PAL.red;
+    const accentDark = isOff ? PAL.greenDark : PAL.redDark;
+    const name = isOff ? '梁文谷' : '梁文峰';
+    const blinkOn = Math.floor(now / 500) % 2 === 0;
+    const ART = window.Art;
+
+    if (!bgCanvas) bgCanvas = buildBackground();
+    o.clearRect(0, 0, W, H);
+    o.drawImage(bgCanvas, 0, 0);
+    S.hit = [];
+
+    /* --- 标题栏动态：鲸鱼水花 / 状态灯 / 时钟 --- */
+    art(o, ART.WHALE, ART.PAL, 6, 4, 1, { hide: blinkOn ? null : (ty) => ty >= 1 && ty <= 3 });
+    const bal0 = v && v.balance;
+    if (blinkOn) rect(o, W - 63, 9, 3, 3, bal0 && bal0.ok ? PAL.green : PAL.orange);
+    run(o, `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`, W - 8, 4, PAL.yellow, 12, { align: 'right', shadow: PAL.plumDark });
+
+    /* --- HERO 动态 --- */
+    const nameSize = 24;
+    const nameW = width(name, nameSize, P().HEAVY);
+    text(o, name, 11, 20, accent, nameSize, { family: P().HEAVY });
+    if (blinkOn) icon(o, 'tri', 11 + nameW + 5, 30, accent, 1);
+    art(o, ART.WHALE, ART.PAL, 96, 20, 2, { hide: blinkOn ? null : (ty) => ty >= 1 && ty <= 3 });
+
+    const cd = window.Schedule.fmtCountdown(phase.remainSec);
+    text(o, `→ ${window.Schedule.fmtClock(phase.nextBoundarySec)} 切换`, W - 9, 20, PAL.lavender, 12, { align: 'right' });
+    run(o, cd, W - 9, 32, PAL.white, 16, { align: 'right', shadow: accentDark });
+
+    const segLen = Math.max(1, (phase.nextBoundarySec - phase.prevBoundarySec + 86400) % 86400 || 86400);
+    const done = Math.min(1, Math.max(0, (phase.nowSec - phase.prevBoundarySec) / segLen));
+    const barX = 10, barY = 50, barW = W - 19, barH = 4;
+    rect(o, barX, barY, barW, barH, PAL.black);
+    rect(o, barX + 1, barY + 1, barW - 2, barH - 2, PAL.navy);
+    const fillW = Math.max(0, Math.round((barW - 2) * done));
+    if (fillW > 0) dither(o, barX + 1, barY + 1, fillW, barH - 2, accent, accentDark);
+    rect(o, barX, barY, 1, barH, accent);
+
+    /* --- 余额 --- */
+    const sign = moneySign(bal0 && bal0.currency);
+    if (bal0 && bal0.ok) {
+      run(o, sign + fmtMoney(bal0.total, 2), W - 9, 58, PAL.white, 18, { align: 'right', shadow: PAL.gray });
+    } else {
+      text(o, '-- ' + (errText(bal0) || ''), W - 9, 61, PAL.orange, 12, { align: 'right' });
+    }
+
+    /* --- 今日 --- */
+    const t = (v && v.today) || { spend: 0, tokens: 0, entries: 0 };
+    const usedLog = t.entries > 0;
+    const tokens = usedLog ? t.tokens : estimatedTokens(t.spend, cfg, isOff);
+    const tokStr = (usedLog ? '' : '~') + fmtTokens(tokens);
+    const lw = width('今日 TOKEN', 12, P().CJK);
+    text(o, usedLog ? 'LOG' : 'EST', 8 + lw + 4, 79, usedLog ? PAL.green : PAL.lavender, 10);
+    run(o, tokStr, W - 9, 77, PAL.white, 14, { align: 'right' });
+
+    const lw2 = width('今日开销', 12, P().CJK);
+    if (!bal0 || !bal0.ok) {
+      if (blinkOn) text(o, 'F2 设置', 8 + lw2 + 4, 94, PAL.pink, 10);
+    } else {
+      text(o, isOff ? '×' + ((cfg.price && cfg.price.offPeakFactor) || 0.5) : '标准价',
+        8 + lw2 + 4, 94, isOff ? PAL.green : PAL.lavender, 10);
+    }
+    run(o, sign + fmtMoney(t.spend, 3), W - 9, 92, PAL.yellow, 14, { align: 'right' });
+
+    /* --- 页脚动态 --- */
+    const rl = cfg.refreshMs >= 1000 ? cfg.refreshMs / 1000 + 's' : cfg.refreshMs + 'ms';
+    run(o, rl, 33, 110, PAL.yellow, 12);
+    const bx = 33 + width(rl, 12, P().CJK) + 5;
+
+    button(o, bx, 109, 12, 12, '');
+    rect(o, bx + 3, 114, 6, 2, PAL.white);
+    addHit(bx, 109, 12, 12, 'refresh-minus');
+
+    button(o, bx + 14, 109, 12, 12, '');
+    rect(o, bx + 17, 114, 6, 2, PAL.white);
+    rect(o, bx + 19, 112, 2, 6, PAL.white);
+    addHit(bx + 14, 109, 12, 12, 'refresh-plus');
+
+    const midX = bx + 28;
+    if (usedLog && (t.tokensIn || t.tokensOut)) {
+      run(o, `IN ${fmtCompact(t.tokensIn)}`, midX, 111, PAL.lavender, 10);
+      run(o, `OUT ${fmtCompact(t.tokensOut)}`, midX + 44, 111, PAL.lavender, 10);
+    } else if (bal0 && !bal0.ok && blinkOn) {
+      text(o, `PORT ${cfg.usagePort || 7788}`, midX, 111, PAL.gray, 10);
+    } else if (v && v.nextPollAt) {
+      run(o, `同步 ${Math.max(0, Math.round((v.nextPollAt - now) / 1000))}s`, midX, 111, PAL.lavender, 10);
+    }
+
+    addHit(W - 22, 109, 14, 12, 'settings');
+    addHit(4, 18, W - 8, 39, 'refresh-now');
+
+    /* --- CRT 扫描线 --- */
+    scanlines(o, W, H, 0.10, 3);
+
+    /* --- 上屏 --- */
+    const c = canvas.getContext('2d');
+    c.imageSmoothingEnabled = false;
+    c.clearRect(0, 0, canvas.width, canvas.height);
+    c.drawImage(off, 0, 0, canvas.width, canvas.height);
+  }
+
+  function tick() {
+    if (!document.hidden) draw();
+    const ms = Math.max(120, (S.cfg && S.cfg.refreshMs) || 1000);
+    // 对齐整秒：倒计时跳秒不抖，也不空转
+    const wait = ms >= 1000 ? ms - (Date.now() % ms) : ms;
+    S.timer = setTimeout(tick, wait);
+  }
+  function restart() {
+    if (S.timer) clearTimeout(S.timer);
+    tick();
+  }
+  // 窗口被隐藏/最小化/被全屏覆盖时完全停笔，零绘制开销
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (S.timer) { clearTimeout(S.timer); S.timer = null; }
+    } else {
+      draw();
+      restart();
+    }
+  });
+
+  /* ---------------- 交互 ---------------- */
+  function hitAt(clientX, clientY) {
+    const r = canvas.getBoundingClientRect();
+    const x = (clientX - r.left) / S.scale;
+    const y = (clientY - r.top) / S.scale;
+    for (let i = S.hit.length - 1; i >= 0; i--) {
+      const h = S.hit[i];
+      if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) return h.action;
+    }
+    return null;
+  }
+  canvas.addEventListener('mousemove', (e) => {
+    canvas.style.cursor = hitAt(e.clientX, e.clientY) ? 'pointer' : 'default';
+  });
+
+  // 滚轮 = 整数倍缩放（1x…6x）
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const dir = e.deltaY < 0 ? 1 : -1;
+    const next = Math.max(1, Math.min(6, S.scale + dir));
+    if (next !== S.scale) window.DS.setConfig({ scale: next });
+  }, { passive: false });
+  canvas.addEventListener('click', async (e) => {
+    const a = hitAt(e.clientX, e.clientY);
+    if (!a) return;
+    if (a === 'refresh-minus' || a === 'refresh-plus') {
+      let i = STEPS.indexOf(S.cfg.refreshMs);
+      if (i < 0) i = 2;
+      i = Math.max(0, Math.min(STEPS.length - 1, i + (a === 'refresh-plus' ? 1 : -1)));
+      await window.DS.setConfig({ refreshMs: STEPS[i] });
+    } else if (a === 'settings') {
+      window.DS.openSettings();
+    } else if (a === 'refresh-now') {
+      const vw = await window.DS.refresh();
+      if (vw) { S.view = vw; S.cfg = vw.cfg; draw(); }
+    }
+  });
+
+  /* ---------------- 设置：独立窗口 ---------------- */
+  const openSettings = () => window.DS.openSettings();
+
+
+  /* ---------------- 启动 ---------------- */
+  async function boot() {
+    const b = await window.DS.boot();
+    S.view = b.view;
+    S.cfg = b.view.cfg;
+    S.fullCfg = b.cfg || {};
+    setScale(S.cfg.scale || 2);
+    restart();
+
+    window.DS.onView((v) => {
+      const prevMs = S.cfg && S.cfg.refreshMs;
+      S.view = v;
+      S.cfg = v.cfg;
+      setScale(v.cfg.scale || 2);
+      if (prevMs !== S.cfg.refreshMs) restart(); else draw();
+    });
+    window.DS.onCfg((c) => {
+      S.fullCfg = { ...S.fullCfg, ...c };
+      S.cfg = { ...S.cfg, ...c };
+      setScale(S.cfg.scale || 2);
+      restart();
+    });
+    window.DS.onOpenSettings(() => openSettings());
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'F2') { e.preventDefault(); openSettings(); }
+      if (e.key === 'Escape') { /* 设置窗口自己处理 */ }
+    });
+  }
+
+  window.addEventListener('DOMContentLoaded', boot);
+  window.addEventListener('resize', () => setScale(S.scale));
+})();

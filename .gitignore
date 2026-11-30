@@ -1,0 +1,10 @@
+node_modules/
+dist/
+out/
+build/icon.ico
+build/icon.png
+shot.png
+*.log
+*.jsonl
+.DS_Store
+Thumbs.db
