@@ -4,6 +4,7 @@ out/
 build/icon.ico
 build/icon.png
 shot.png
+shot-live.png
 *.log
 *.jsonl
 .DS_Store

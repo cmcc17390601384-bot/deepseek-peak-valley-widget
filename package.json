@@ -10,6 +10,7 @@
     "start": "electron .",
     "shot": "electron . --shot",
     "icon": "node tools/make-icon.js",
+    "usage": "node tools/report-usage.js",
     "dist": "node tools/make-icon.js && electron-builder --win nsis portable --publish never",
     "release": "node tools/make-icon.js && electron-builder --win nsis --publish always"
   },
