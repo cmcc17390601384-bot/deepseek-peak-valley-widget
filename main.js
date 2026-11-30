@@ -46,7 +46,7 @@ const DEFAULT_CONFIG = {
 const REFRESH_STEPS = [250, 500, 1000, 2000, 5000, 10000, 30000];
 
 let CONFIG = { ...DEFAULT_CONFIG };
-let STATE = { day: '', spend: 0, lastBalance: null, currency: 'CNY' };
+let STATE = { day: '', spend: 0, lastBalance: null, lastAt: 0, baseline: null, baselineAt: 0, baselineKnown: false, currency: 'CNY' };
 let BALANCE = { ok: false, error: '尚未同步', currency: 'CNY', total: 0, granted: 0, toppedUp: 0, at: 0 };
 let lastPollAt = 0;
 let nextPollAt = 0;
@@ -298,9 +298,9 @@ function usageFile() {
     : path.join(app.getPath('userData'), 'usage.jsonl');
 }
 
-function dayKey(d = new Date()) {
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+/** 计费日按北京时间切分（官方按北京时间计费） */
+function dayKey(d = Date.now()) {
+  return Billing.dateKey(d === undefined ? Date.now() : (d instanceof Date ? d.getTime() : d));
 }
 
 function readUsageToday() {
@@ -324,9 +324,8 @@ function readUsageToday() {
     text = buf.toString('utf8');
   } catch { return usageCache; }
 
-  const now = new Date();
-  const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const t1 = t0 + 86400000;
+  const now = Date.now();
+  const [t0, t1] = Billing.dayRange(now);
   const agg = {
     key, hit: 0, miss: 0, out: 0, tokens: 0, entries: 0, cost: 0,
     peakTokens: 0, offTokens: 0, peakCost: 0, offCost: 0, models: {},
@@ -399,19 +398,49 @@ async function fetchBalance() {
   return BALANCE;
 }
 
-/** 用余额差值推算今日消耗（充值导致余额上升时抬高基线，不计入消耗） */
+/** 用余额差值推算今日消耗（北京时间 00:00 为界；充值抬高基线，不计入消耗） */
 function accountBalance(total, currency) {
-  const today = dayKey();
+  const now = Date.now();
+  const today = dayKey(now);
   if (STATE.day !== today) {
-    STATE = { day: today, spend: 0, lastBalance: total, currency };
+    const [dayStart] = Billing.dayRange(now);
+    const prevAt = Number(STATE.lastAt) || 0;
+    const prevBal = Number(STATE.lastBalance);
+    // 上次采样是否紧贴今日 00:00（<=15 分钟）：能覆盖整天的消耗
+    const carry = prevAt > 0 && Number.isFinite(prevBal) && dayStart - prevAt >= 0 && dayStart - prevAt <= 15 * 60000;
+    const baseline = carry ? prevBal : total;
+    STATE = {
+      day: today,
+      spend: carry ? Math.max(0, prevBal - total) : 0,
+      baseline,
+      baselineAt: carry ? prevAt : now,
+      baselineKnown: carry,
+      lastBalance: total,
+      lastAt: now,
+      currency,
+    };
   } else {
     if (typeof STATE.lastBalance === 'number' && Number.isFinite(STATE.lastBalance) && total < STATE.lastBalance - 1e-9) {
       STATE.spend = (Number(STATE.spend) || 0) + (STATE.lastBalance - total);
     }
     STATE.lastBalance = total;
+    STATE.lastAt = now;
     STATE.currency = currency;
   }
   saveState();
+}
+
+/** 每天 00:00:05（北京时间）打一次余额快照，保证「今日开销」从零点起算 */
+let midnightTimer = null;
+function scheduleMidnightSnapshot() {
+  if (midnightTimer) clearTimeout(midnightTimer);
+  const now = Date.now();
+  const [start] = Billing.dayRange(now);
+  const next = start + 86400000 + 5000;
+  midnightTimer = setTimeout(() => {
+    poll();
+    scheduleMidnightSnapshot();
+  }, Math.max(1000, next - now));
 }
 
 /* ------------------------------------------------------------------ *
@@ -448,6 +477,8 @@ function buildView() {
     today: {
       day: dayKey(),
       spend: Number(STATE.spend) || 0,
+      baselineKnown: !!STATE.baselineKnown,
+      baselineAt: Number(STATE.baselineAt) || 0,
       tokens: u.tokens,
       hit: u.hit,
       miss: u.miss,
@@ -901,7 +932,11 @@ function refreshTitle() {
   const t = readUsageToday();
   const tail = t.entries ? ` · 今日 ${t.tokens} tok` : '';
   const guard = gameActive ? ' · 游戏全屏' : '';
-  win.setTitle(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur}${tail}${guard}`);
+  let scope = '';
+  const spendTxt = `¥${Number(STATE.spend || 0).toFixed(4)}`;
+  if (STATE.baselineKnown) scope = ` · 今日开销 ${spendTxt}`;
+  else scope = ` · 今日开销（部分）${spendTxt}`;
+  win.setTitle(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur}${scope}${tail}${guard}`);
 }
 
 /** 右键菜单：小部件上右键弹出（不再有托盘） */
@@ -1299,6 +1334,7 @@ if (!gotLock) {
     startGameGuard();
     setupUpdater();
     poll();
+    scheduleMidnightSnapshot();
     syncPricing(false).then(() => syncHolidays(false)).then(() => { broadcast(); refreshTitle(); });
     if (RELOAD_ARG) win.webContents.on('did-finish-load', () => win.webContents.reload());
     // 小部件上右键 = 应用菜单（已无托盘图标）
@@ -1323,7 +1359,7 @@ if (!gotLock) {
 
 function injectDemo() {
   BALANCE = { ok: true, error: '', currency: 'CNY', total: 321.47, granted: 0, toppedUp: 321.47, at: Date.now() };
-  STATE = { day: dayKey(), spend: 4.286, lastBalance: 321.47, currency: 'CNY' };
+  STATE = { day: dayKey(), spend: 4.286, lastBalance: 321.47, lastAt: Date.now(), baselineKnown: true, baselineAt: Billing.dayRange(Date.now())[0], currency: 'CNY' };
   if (process.argv.includes('--valley')) CONFIG.offPeak = [['00:00', '23:59']];
   lastPollAt = Date.now() - 4200;
   nextPollAt = lastPollAt + CONFIG.apiPollMs;

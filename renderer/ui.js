@@ -213,7 +213,8 @@
       if (blinkOn) text(o, 'F2 设置', 8 + lw2 + 4, 94, PAL.pink, 10);
     }
     const spendVal = hasData ? t.cost : t.spend;
-    run(o, sign + fmtMoney(spendVal, spendVal > 0 && spendVal < 0.1 ? 4 : 3), W - 9, 92, PAL.yellow, 14, { align: 'right' });
+    const marked = t.baselineKnown === false ? '*' : '';
+    run(o, sign + fmtMoney(spendVal, spendVal > 0 && spendVal < 0.1 ? 4 : 3) + marked, W - 9, 92, PAL.yellow, 14, { align: 'right' });
 
     /* --- 页脚动态 --- */
     const rl = cfg.refreshMs >= 1000 ? cfg.refreshMs / 1000 + 's' : cfg.refreshMs + 'ms';

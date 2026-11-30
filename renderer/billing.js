@@ -69,6 +69,18 @@
     return ms - (t.sec * 1000);
   }
 
+  /** 北京时间某天的 [起, 止) 毫秒 */
+  function dayRange(ms) {
+    const d = new Date(ms + BJT_OFFSET_MS);
+    const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - BJT_OFFSET_MS;
+    return [start, start + 86400000];
+  }
+
+  /** 北京时间日期键 YYYY-MM-DD */
+  function dateKey(ms) {
+    return bjt(ms === undefined ? Date.now() : ms).dateKey;
+  }
+
   function boundaries(windows) {
     const out = [0];
     for (const [a, b] of windows) out.push(a * 3600, b * 3600);
@@ -169,6 +181,7 @@
   return {
     FALLBACK_PRICING,
     bjt, phase, isWorkday, priceFor, costOf, resolveModelKey,
+    dayRange, dateKey, dayStartMs,
     fmtCountdown, fmtClock,
   };
 });
