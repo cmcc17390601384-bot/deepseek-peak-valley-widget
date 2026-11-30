@@ -285,14 +285,31 @@ git push --follow-tags
 
 ## 上传 GitHub
 
-仓库已经 `git init` + 首次 commit 就绪，装好 git 后一条命令即可推上去：
+已发布：**https://github.com/cmcc17390601384-bot/deepseek-peak-valley-widget**
+Release v1.2.0（安装包 / 免安装包 / `latest.yml`）：<https://github.com/cmcc17390601384-bot/deepseek-peak-valley-widget/releases/tag/v1.2.0>
+
+自动更新所需的 `build.publish.owner` 已经指向该账号，所以装好的 1.2.0 会从这个 Release 检查更新。
+
+继续开发后推送：
 
 ```powershell
-.\push-github.ps1 -RepoUrl https://github.com/<你的用户名>/deepseek-peak-valley-widget.git
+.\push-github.ps1 -RepoUrl https://github.com/<账号>/deepseek-peak-valley-widget.git
 ```
 
-脚本会 `git add -A` → commit → 设 origin → `push -u origin main`，并提示下一步打 tag。
-（`.gitignore` 已排除 `node_modules/`、`dist/`、`build/icon.*`、日志与截图缓存。）
+### 启用 CI 自动发布（一步）
+
+仓库的构建工作流**暂时放在 `tools/github-release-workflow.yml`**：当前机器上的 GitHub 凭据是 OAuth App，
+缺少 `workflow` scope，无法推送 `.github/workflows/*`。想启用打 tag 自动打包，执行：
+
+```powershell
+gh auth refresh -s workflow
+git mv tools/github-release-workflow.yml .github/workflows/release.yml
+git commit -m "ci: 启用 release workflow" && git push
+```
+
+之后 `git tag v1.2.1 && git push origin v1.2.1` 就会自动在 windows-latest 上打包并发布 Release。
+（没有 CI 也能发版：`npm run dist` 后 `gh release create v1.2.1 dist/*.exe dist/latest.yml`。）
+
 
 ## 常见问题
 
