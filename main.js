@@ -128,6 +128,31 @@ let syncState = { pricingAt: 0, holidaysAt: 0, error: '' };
 const filePricing = () => path.join(app.getPath('userData'), 'pricing.json');
 const fileHolidays = () => path.join(app.getPath('userData'), 'holidays.json');
 
+/* ---- 平台用量页抄录的「今日」官方数字 ---- */
+let CUM = { day: '', tok: null, cost: null, at: 0 };
+const fileCum = () => path.join(app.getPath('userData'), 'cumulative.json');
+
+function loadCum() {
+  const raw = readJson(fileCum(), null);
+  if (raw && typeof raw === 'object') CUM = { ...CUM, ...raw };
+}
+
+function setCumulative(tokens, cost) {
+  const t = Number(tokens);
+  const c = Number(cost);
+  if (!Number.isFinite(t) || t < 0) return { ok: false, error: 'TOKEN 需要一个非负数字' };
+  CUM = {
+    day: dayKey(),
+    tok: Math.round(t),
+    cost: Number.isFinite(c) && c >= 0 ? c : (CUM.day === dayKey() ? CUM.cost : null),
+    at: Date.now(),
+  };
+  writeJson(fileCum(), CUM);
+  usageCache.key = '';
+  broadcast();
+  return { ok: true, cum: CUM };
+}
+
 function stripTags(s) {
   return String(s)
     .replace(/<[^>]+>/g, '')
@@ -497,6 +522,10 @@ function buildView() {
     }
   }
   lastCoverage = coverage;
+  // 「今日 TOKEN」取值：优先用平台用量页抄录的官方数字，其次本地代理统计
+  const cumToday = CUM.day === dayKey() && Number.isFinite(CUM.tok);
+  const effSource = cumToday ? 'official' : (u.entries ? 'proxy' : 'none');
+  const effTokens = cumToday ? Number(CUM.tok) : u.tokens;
   // 最近 60 秒的 token 速率（用于角色「过载」状态）
   const nowMs = Date.now();
   const rate60 = u.recent60 || 0;
@@ -522,11 +551,16 @@ function buildView() {
       spend: Number(STATE.spend) || 0,
       baselineKnown: !!STATE.baselineKnown,
       baselineAt: Number(STATE.baselineAt) || 0,
-      tokens: u.tokens,
+      tokens: effTokens,
+      tokensSource: effSource,
+      proxyTokens: u.tokens,
       hit: u.hit,
       miss: u.miss,
       out: u.out,
       cost: u.cost,
+      cum: {
+        tok: CUM.tok, cost: CUM.cost, at: CUM.at, day: CUM.day,
+      },
       entries: u.entries,
       peakTokens: u.peakTokens,
       offTokens: u.offTokens,
@@ -1440,6 +1474,8 @@ ipcMain.handle('cfg:set', (e, patch) => {
   poll();
   return true;
 });
+ipcMain.handle('usage:cumGet', () => ({ day: dayKey(), cum: CUM }));
+ipcMain.handle('usage:cumSet', (e, tokens, cost) => setCumulative(tokens, cost));
 ipcMain.handle('pricing:sync', async () => {
   await syncPricing(true);
   await syncHolidays(true);
@@ -1555,6 +1591,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     loadConfig();
     loadPricingState();
+    loadCum();
     if (DEMO) injectDemo();
     createWindow();
     startUsageServer();

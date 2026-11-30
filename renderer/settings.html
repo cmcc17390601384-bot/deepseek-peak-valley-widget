@@ -51,6 +51,23 @@
       </div>
 
       <div class="box full">
+        <div class="box-title">官方今日用量 · 平台页抄录</div>
+        <div class="box-body">
+          <div class="line">打开 <code>platform.deepseek.com/usage</code>，把统计区间选成「今天」，
+            把累计 Token 与累计消费抄进来 —— 这里填的就是官方数字，会直接盖过下面代理统计的 112。</div>
+          <div class="row2 tight">
+            <label>今日 TOKEN<input id="cumTok" type="number" min="0" step="1" placeholder="例如 1842930" /></label>
+            <label>今日消费 (¥)<input id="cumCost" type="number" min="0" step="0.01" placeholder="可留空" /></label>
+          </div>
+          <div class="row2 tight">
+            <button id="btnCumSave">录入为今日官方值</button>
+            <button id="btnCumClear">清除</button>
+          </div>
+          <div class="line dim" id="cumLine"></div>
+        </div>
+      </div>
+
+      <div class="box full">
         <div class="box-title">官方计费代理 · 真实 usage</div>
         <div class="box-body">
           <div class="line">把客户端 <code>base_url</code> 指向 <code id="proxyUrl">http://127.0.0.1:7789/v1</code>，

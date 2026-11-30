@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('DS', {
   getConfig: () => ipcRenderer.invoke('cfg:get'),
   checkUpdates: () => ipcRenderer.invoke('update:check'),
   syncPricing: () => ipcRenderer.invoke('pricing:sync'),
+  cumGet: () => ipcRenderer.invoke('usage:cumGet'),
+  cumSet: (tok, cost) => ipcRenderer.invoke('usage:cumSet', tok, cost),
   proxyEnvGet: () => ipcRenderer.invoke('proxy:envGet'),
   proxyEnvSet: (on) => ipcRenderer.invoke('proxy:envSet', on),
   minimize: () => ipcRenderer.invoke('app:hide'),

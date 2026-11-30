@@ -70,6 +70,20 @@
         ? '环境变量已指向代理：<code>' + set.map(([k]) => k).join(', ') + '</code>（新开的终端生效）'
         : '环境变量未设置。一键设置后，新开的终端里 <code>OPENAI_BASE_URL</code> 等会指向本地代理，调用才会被统计。';
     } catch {}
+    // 官方抄录值
+    try {
+      const cu = await window.DS.cumGet();
+      const c = cu.cum || {};
+      if (c.day === cu.day && c.tok != null) {
+        $('cumTok').value = c.tok;
+        if (c.cost != null) $('cumCost').value = c.cost;
+        $('cumLine').innerHTML = '已录入：今日 <code>' + Number(c.tok).toLocaleString('en-US') + '</code> tok'
+          + (c.cost != null ? ' · ¥' + Number(c.cost).toFixed(4) : '')
+          + '（' + new Date(c.at).toLocaleString() + '）';
+      } else {
+        $('cumLine').textContent = '尚未录入官方今日用量，界面显示的是代理统计值。';
+      }
+    } catch {}
     const t = v.today || {};
     const pctRaw = (t.coverage || 0) * 100;
     const pct = pctRaw > 0 && pctRaw < 1 ? pctRaw.toFixed(2) : String(Math.round(pctRaw));
@@ -108,6 +122,25 @@
     $('btnData').addEventListener('click', () => window.DS.openDataDir());
     $('btnRefresh').addEventListener('click', () => window.DS.refresh());
     $('btnUpdate').addEventListener('click', () => window.DS.checkUpdates());
+    $('btnCumSave').addEventListener('click', async () => {
+      const tok = Number($('cumTok').value);
+      const costRaw = $('cumCost').value.trim();
+      const cost = costRaw === '' ? undefined : Number(costRaw);
+      const r = await window.DS.cumSet(tok, cost);
+      if (!r || !r.ok) {
+        $('cumLine').textContent = '录入失败：' + ((r && r.error) || '未知错误');
+        return;
+      }
+      const c = r.cum || {};
+      $('cumLine').innerHTML = '已录入：今日 <code>' + Number(c.tok).toLocaleString('en-US') + '</code> tok'
+        + (c.cost != null ? ' · ¥' + Number(c.cost).toFixed(4) : '') + '（' + new Date(c.at).toLocaleString() + '）';
+    });
+    $('btnCumClear').addEventListener('click', async () => {
+      await window.DS.cumSet(null);
+      $('cumTok').value = '';
+      $('cumCost').value = '';
+      $('cumLine').textContent = '已清除，界面回到代理统计值。';
+    });
     $('btnSyncPrice').addEventListener('click', async () => {
       $('btnSyncPrice').textContent = '同步中…';
       const r = await window.DS.syncPricing();

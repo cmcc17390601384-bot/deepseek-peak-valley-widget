@@ -148,9 +148,9 @@
         color: C.mint,
       },
       {
-        label: '今日 TOKEN',
-        value: t.entries ? compact(t.tokens) : '—',
-        color: C.ice,
+        label: t.tokensSource === 'official' ? '官方 TOKEN' : '今日 TOKEN',
+        value: t.tokens ? compact(t.tokens) : '—',
+        color: t.tokensSource === 'official' ? C.mint : C.ice,
       },
       {
         label: '峰谷',
