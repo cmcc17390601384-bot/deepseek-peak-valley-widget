@@ -3,7 +3,7 @@
  * DeepSeek 峰谷计费 · 16bit 桌面小组件
  * 主进程：无边框置顶窗口 / 配置持久化 / 余额拉取 / 今日开销与 token 统计 / 本地用量上报口 / 托盘
  */
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, shell, dialog, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell, dialog, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -477,6 +477,7 @@ function broadcast() {
   if (sig === lastViewSig) return;
   lastViewSig = sig;
   win.webContents.send('view', v);
+  refreshTitle();
 }
 
 let polling = false;
@@ -493,7 +494,7 @@ async function poll() {
   scheduleNextPoll();
   lastViewSig = '';
   broadcast();
-  if (tray) refreshTrayTooltip();
+  refreshTitle();
 }
 
 function scheduleNextPoll() {
@@ -728,7 +729,6 @@ function startUsageServer() {
  * 窗口
  * ------------------------------------------------------------------ */
 let win = null;
-let tray = null;
 let lastGoodPos = null;
 
 function windowSize(scale) {
@@ -757,7 +757,7 @@ function createWindow() {
     skipTaskbar: false,
     alwaysOnTop: !!CONFIG.alwaysOnTop,
     title: '梁文峰/谷 · 峰谷终端',
-    icon: trayIcon(64),
+    icon: appIcon(64),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -814,7 +814,6 @@ function applyScale(scale, opts = {}) {
   }
   if (win && !win.isDestroyed()) win.webContents.send('cfg', publicConfig());
   broadcast();
-  if (tray && tray.__rebuild) tray.__rebuild();
 }
 
 function scheduleSnap() {
@@ -862,7 +861,7 @@ function encodePng(w, h, rgba) {
     chunk('IEND', Buffer.alloc(0)),
   ]);
 }
-function trayIcon(size = 32) {
+function appIcon(size = 32) {
   // 复用渲染层的 16bit 鲸鱼标
   const grid = Art.WHALE;
   const pal = Art.PAL;
@@ -895,95 +894,94 @@ function trayIcon(size = 32) {
   return nativeImage.createFromBuffer(encodePng(size, size, buf));
 }
 
-function refreshTrayTooltip() {
-  if (!tray) return;
+/** 任务栏悬停提示：把状态写进窗口标题（没有托盘图标了） */
+function refreshTitle() {
+  if (!win || win.isDestroyed()) return;
   const cur = BALANCE.ok ? `${BALANCE.currency === 'CNY' ? '¥' : '$'}${BALANCE.total.toFixed(2)}` : '未同步';
-  const guard = gameActive ? ` · 游戏全屏(${gameProc || 'fs'})` : '';
   const t = readUsageToday();
-  const money = (v) => (BALANCE.currency === 'USD' ? '$' : '¥') + Number(v || 0).toFixed(4);
-  const today = t.entries
-    ? ` · 今日 ${t.tokens} tok · 计价 ${money(t.cost)}（余额差 ${money(STATE.spend)}）`
-    : '';
-  tray.setToolTip(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur}${today}${guard}`);
+  const tail = t.entries ? ` · 今日 ${t.tokens} tok` : '';
+  const guard = gameActive ? ' · 游戏全屏' : '';
+  win.setTitle(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur}${tail}${guard}`);
 }
 
-function createTray() {
-  tray = new Tray(trayIcon(16));
-  const rebuild = () => {
-    const menu = Menu.buildFromTemplate([
-      { label: `余额：${BALANCE.ok ? (BALANCE.currency === 'CNY' ? '¥' : '$') + BALANCE.total.toFixed(2) : '未同步'}`, enabled: false },
-      { label: `时段：${phaseText()}`, enabled: false },
-      { label: `单价：${priceText()}`, enabled: false },
-      { type: 'separator' },
-      { label: '立即刷新余额', click: () => poll() },
-      {
-        label: '界面刷新率',
-        submenu: REFRESH_STEPS.map((ms) => ({
-          label: ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`,
-          type: 'radio',
-          checked: CONFIG.refreshMs === ms,
-          click: () => setRefreshMs(ms),
-        })),
+/** 右键菜单：小部件上右键弹出（不再有托盘） */
+function buildAppMenu() {
+  return Menu.buildFromTemplate([
+    { label: `余额：${BALANCE.ok ? (BALANCE.currency === 'CNY' ? '¥' : '$') + BALANCE.total.toFixed(2) : '未同步'}`, enabled: false },
+    { label: `时段：${phaseText()}`, enabled: false },
+    { label: `单价：${priceText()}`, enabled: false },
+    { type: 'separator' },
+    { label: '最小化到任务栏', click: () => minimizeWidget() },
+    { label: '立即刷新余额', click: () => poll() },
+    {
+      label: '界面刷新率',
+      submenu: REFRESH_STEPS.map((ms) => ({
+        label: ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`,
+        type: 'radio',
+        checked: CONFIG.refreshMs === ms,
+        click: () => setRefreshMs(ms),
+      })),
+    },
+    {
+      label: '像素放大',
+      submenu: [1, 2, 3, 4, 5].map((s) => ({
+        label: `${s}x`,
+        type: 'radio',
+        checked: CONFIG.scale === s,
+        click: () => applyScale(s),
+      })),
+    },
+    {
+      label: '总在最前',
+      type: 'checkbox',
+      checked: !!CONFIG.alwaysOnTop,
+      click: (mi) => {
+        CONFIG.alwaysOnTop = mi.checked;
+        saveConfig();
+        if (win) win.setAlwaysOnTop(mi.checked && !gameActive, 'floating');
+        broadcast();
       },
-      {
-        label: '像素放大',
-        submenu: [1, 2, 3, 4, 5].map((s) => ({
-          label: `${s}x`,
-          type: 'radio',
-          checked: CONFIG.scale === s,
-          click: () => applyScale(s),
-        })),
-      },
-      {
-        label: '总在最前',
-        type: 'checkbox',
-        checked: !!CONFIG.alwaysOnTop,
-        click: (mi) => {
-          CONFIG.alwaysOnTop = mi.checked;
-          saveConfig();
-          if (win) win.setAlwaysOnTop(mi.checked && !gameActive, 'floating');
-          broadcast();
-        },
-      },
-      {
-        label: '开机启动',
-        type: 'checkbox',
-        checked: !!CONFIG.autoLaunch,
-        click: (mi) => { applyAutoLaunch(mi.checked); broadcast(); },
-      },
-      {
-        label: `游戏全屏时${gameActive ? `（${gameProc || 'fullscreen'}）` : ''}`,
-        submenu: [
-          { label: '让位 · 取消置顶', type: 'radio', checked: CONFIG.gameGuard === 'topmost', click: () => setGameGuard('topmost') },
-          { label: '让位 · 隐藏窗口', type: 'radio', checked: CONFIG.gameGuard === 'hide', click: () => setGameGuard('hide') },
-          { label: '不检测', type: 'radio', checked: CONFIG.gameGuard === 'off', click: () => setGameGuard('off') },
-        ],
-      },
-      { type: 'separator' },
-      { label: '设置…', click: () => openSettingsWindow() },
-      { label: '立即刷新余额', click: () => poll() },
-      { label: '同步官方价格', click: () => { syncPricing(true).then(() => syncHolidays(true)).then(() => { broadcast(); if (tray && tray.__rebuild) tray.__rebuild(); }); } },
-      { label: '检查更新…', click: () => checkUpdates(false) },
-      { label: '打开数据目录', click: () => shell.openPath(app.getPath('userData')) },
-      { label: '重新加载界面', click: () => win && win.webContents.reload() },
-      { type: 'separator' },
-      { label: `v${app.getVersion()}`, enabled: false },
-      { label: '退出', click: () => app.quit() },
-    ]);
-    tray.setContextMenu(menu);
-    refreshTrayTooltip();
-  };
-  rebuild();
-  tray.on('double-click', () => { if (win) { win.show(); win.focus(); } });
-  tray.on('right-click', () => { /* menu built on demand */ });
-  tray.__rebuild = rebuild;
+    },
+    {
+      label: '开机启动',
+      type: 'checkbox',
+      checked: !!CONFIG.autoLaunch,
+      click: (mi) => { applyAutoLaunch(mi.checked); broadcast(); },
+    },
+    {
+      label: `游戏全屏时${gameActive ? `（${gameProc || 'fullscreen'}）` : ''}`,
+      submenu: [
+        { label: '让位 · 取消置顶', type: 'radio', checked: CONFIG.gameGuard === 'topmost', click: () => setGameGuard('topmost') },
+        { label: '让位 · 隐藏窗口', type: 'radio', checked: CONFIG.gameGuard === 'hide', click: () => setGameGuard('hide') },
+        { label: '不检测', type: 'radio', checked: CONFIG.gameGuard === 'off', click: () => setGameGuard('off') },
+      ],
+    },
+    { type: 'separator' },
+    { label: '设置…', click: () => openSettingsWindow() },
+    { label: '同步官方价格', click: () => { syncPricing(true).then(() => syncHolidays(true)).then(() => broadcast()); } },
+    { label: '检查更新…', click: () => checkUpdates(false) },
+    { label: '打开数据目录', click: () => shell.openPath(app.getPath('userData')) },
+    { label: '重新加载界面', click: () => win && win.webContents.reload() },
+    { type: 'separator' },
+    { label: `v${app.getVersion()}`, enabled: false },
+    { label: '退出', click: () => app.quit() },
+  ]);
 }
 
+function openAppMenu() {
+  if (!win || win.isDestroyed()) return;
+  buildAppMenu().popup({ window: win });
+}
+
+/** 关闭按钮：收进任务栏（双击任务栏图标即可再显示） */
+function minimizeWidget() {
+  if (!win || win.isDestroyed()) return;
+  win.minimize();
+}
 function setRefreshMs(ms) {
   CONFIG.refreshMs = clampNum(ms, 250, 60000, 1000);
   saveConfig();
   broadcast();
-  if (tray && tray.__rebuild) tray.__rebuild();
 }
 
 /* ------------------------------------------------------------------ *
@@ -1066,13 +1064,14 @@ function setGameActive(on, proc) {
   gameProc = on ? (proc || '') : '';
   if (win && !win.isDestroyed()) {
     if (CONFIG.gameGuard === 'hide') {
-      if (on) win.hide(); else win.showInactive();
+      // 收进任务栏而不是 hide()：没有托盘图标了，隐藏会找不回来
+      if (on) win.minimize(); else win.restore();
     } else if (CONFIG.gameGuard === 'topmost') {
       win.setAlwaysOnTop(on ? false : !!CONFIG.alwaysOnTop, 'floating');
     }
   }
   broadcast();
-  refreshTrayTooltip();
+  refreshTitle();
 }
 
 /* ------------------------------------------------------------------ *
@@ -1148,8 +1147,8 @@ function checkUpdates(silent) {
   updater.checkForUpdates().catch((e) => { console.error('check failed:', e.message); });
 }
 
-function openTrayMenu() {
-  if (tray) tray.popUpContextMenu();
+function openAppMenu() {
+  openAppMenu();
 }
 
 function phaseText() {
@@ -1178,7 +1177,6 @@ function setGameGuard(mode) {
   if (CONFIG.gameGuard === 'off' && gameActive) setGameActive(false, '');
   startGameGuard();
   broadcast();
-  if (tray && tray.__rebuild) tray.__rebuild();
 }
 
 /* ------------------------------------------------------------------ *
@@ -1234,7 +1232,8 @@ ipcMain.handle('app:openDataDir', () => shell.openPath(app.getPath('userData')))
 ipcMain.handle('app:hide', () => win && win.hide());
 ipcMain.handle('cfg:get', () => ({ ...CONFIG, pub: publicConfig() }));
 ipcMain.handle('update:check', () => { checkUpdates(false); return true; });
-ipcMain.handle('app:trayMenu', () => { openTrayMenu(); return true; });
+ipcMain.handle('app:menu', () => { openAppMenu(); return true; });
+ipcMain.handle('app:minimize', () => { minimizeWidget(); return true; });
 ipcMain.handle('settings:open', () => { openSettingsWindow(); return true; });
 ipcMain.handle('settings:close', (e) => {
   const w = BrowserWindow.fromWebContents(e.sender);
@@ -1257,7 +1256,7 @@ function openSettingsWindow() {
     fullscreenable: false,
     backgroundColor: '#0B1024',
     title: '设置 · DeepSeek 峰谷终端',
-    icon: trayIcon(64),
+    icon: appIcon(64),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1294,22 +1293,21 @@ if (!gotLock) {
     loadPricingState();
     if (DEMO) injectDemo();
     createWindow();
-    createTray();
     startUsageServer();
     startProxy();
     syncAutoLaunchFromSystem();
     startGameGuard();
     setupUpdater();
     poll();
-    syncPricing(false).then(() => syncHolidays(false)).then(() => { broadcast(); refreshTrayTooltip(); });
+    syncPricing(false).then(() => syncHolidays(false)).then(() => { broadcast(); refreshTitle(); });
     if (RELOAD_ARG) win.webContents.on('did-finish-load', () => win.webContents.reload());
-    // 小部件上右键 = 托盘菜单
-    if (win) win.webContents.on('context-menu', () => openTrayMenu());
+    // 小部件上右键 = 应用菜单（已无托盘图标）
+    if (win) win.webContents.on('context-menu', () => openAppMenu());
     // 休眠/唤醒：停/起重绘，避免后台空转
     powerMonitor.on('suspend', () => { if (win) win.webContents.send('cfg', publicConfig()); });
     powerMonitor.on('resume', () => { poll(); });
   });
-  app.on('window-all-closed', () => { if (!tray) app.quit(); });
+  app.on('window-all-closed', () => { app.quit(); });
   app.on('before-quit', () => {
     if (pollTimer) clearTimeout(pollTimer);
     stopGameGuard();

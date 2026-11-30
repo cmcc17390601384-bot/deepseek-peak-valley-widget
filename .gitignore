@@ -9,3 +9,4 @@ shot-live.png
 *.jsonl
 .DS_Store
 Thumbs.db
+*.bak

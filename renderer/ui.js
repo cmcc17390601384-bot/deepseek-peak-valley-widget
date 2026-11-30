@@ -13,7 +13,7 @@
 
   const STEPS = [250, 500, 1000, 2000, 5000, 10000, 30000];
 
-  const S = { view: null, cfg: null, fullCfg: {}, scale: 3, hit: [], timer: null, settingsOpen: false };
+  const S = { view: null, cfg: null, fullCfg: {}, scale: 3, hit: [], timer: null, settingsOpen: false, hover: null };
 
   /* ---------------- 画布缩放 ---------------- */
   function setScale(scale) {
@@ -28,6 +28,8 @@
     stage.style.width = W * S.scale + 'px';
     stage.style.height = H * S.scale + 'px';
     document.getElementById('dragbar').style.height = Math.round(18 * S.scale) + 'px';
+    // 右侧给关闭按钮留出可点击区域（拖拽区不覆盖它）
+    document.getElementById('dragbar').style.right = Math.round(22 * S.scale) + 'px';
   }
 
   /* ---------------- 工具 ---------------- */
@@ -98,6 +100,12 @@
     vline(g, 3, 3, 14, PAL.pink);
     text(g, 'DEEPSEEK', 26, 4, PAL.white, 12, { shadow: PAL.plumDark });
     text(g, '峰谷终端', 92, 4, PAL.peach, 12, { shadow: PAL.plumDark });
+    // 关闭按钮（收进任务栏）
+    button(g, W - 22, 4, 14, 12, '');
+    for (let i = 0; i < 5; i++) {
+      rect(g, W - 20 + i, 8 + i, 1, 1, PAL.white);
+      rect(g, W - 20 + (4 - i), 8 + i, 1, 1, PAL.white);
+    }
 
     /* HERO 面板 */
     inset(g, 4, 18, W - 8, 39, { fill: PAL.deep });
@@ -139,14 +147,22 @@
     o.drawImage(bgCanvas, 0, 0);
     S.hit = [];
 
-    /* --- 标题栏动态：鲸鱼水花 / 状态灯 / 时钟（北京时间） --- */
+    /* --- 标题栏动态：鲸鱼水花 / 时钟（北京时间） --- */
     art(o, ART.WHALE, ART.PAL, 6, 4, 1, { hide: blinkOn ? null : (ty) => ty >= 1 && ty <= 3 });
     const bal0 = v && v.balance;
-    if (blinkOn) rect(o, W - 63, 9, 3, 3, bal0 && bal0.ok ? PAL.green : PAL.orange);
     const bt = window.Billing.bjt(now);
     const btSec = Math.floor(bt.sec);
     run(o, `${p2(Math.floor(btSec / 3600))}:${p2(Math.floor((btSec % 3600) / 60))}:${p2(btSec % 60)}`,
-      W - 8, 4, PAL.yellow, 12, { align: 'right', shadow: PAL.plumDark });
+      W - 30, 4, PAL.yellow, 12, { align: 'right', shadow: PAL.plumDark });
+    addHit(W - 22, 4, 14, 12, 'close');
+    // 关闭按钮悬停高亮
+    if (S.hover === 'close') {
+      button(o, W - 22, 4, 14, 12, '', { fill: PAL.red });
+      for (let i = 0; i < 5; i++) {
+        rect(o, W - 20 + i, 8 + i, 1, 1, PAL.white);
+        rect(o, W - 20 + (4 - i), 8 + i, 1, 1, PAL.white);
+      }
+    }
 
     /* --- HERO 动态 --- */
     const nameSize = 24;
@@ -204,11 +220,11 @@
     run(o, rl, 33, 110, PAL.yellow, 12);
     const bx = 33 + width(rl, 12, P().CJK) + 5;
 
-    button(o, bx, 109, 12, 12, '');
+    button(o, bx, 109, 12, 12, '', S.hover === 'refresh-minus' ? { fill: PAL.orange } : {});
     rect(o, bx + 3, 114, 6, 2, PAL.white);
     addHit(bx, 109, 12, 12, 'refresh-minus');
 
-    button(o, bx + 14, 109, 12, 12, '');
+    button(o, bx + 14, 109, 12, 12, '', S.hover === 'refresh-plus' ? { fill: PAL.orange } : {});
     rect(o, bx + 17, 114, 6, 2, PAL.white);
     rect(o, bx + 19, 112, 2, 6, PAL.white);
     addHit(bx + 14, 109, 12, 12, 'refresh-plus');
@@ -225,6 +241,10 @@
     }
 
     addHit(W - 22, 109, 14, 12, 'settings');
+    if (S.hover === 'settings') {
+      button(o, W - 22, 109, 14, 12, '', { fill: PAL.orange });
+      icon(o, 'gear', W - 20, 110, PAL.deep, 2);
+    }
     addHit(4, 18, W - 8, 39, 'refresh-now');
 
     /* --- CRT 扫描线 --- */
@@ -270,7 +290,12 @@
     return null;
   }
   canvas.addEventListener('mousemove', (e) => {
-    canvas.style.cursor = hitAt(e.clientX, e.clientY) ? 'pointer' : 'default';
+    const a = hitAt(e.clientX, e.clientY);
+    canvas.style.cursor = a ? 'pointer' : 'default';
+    if (a !== S.hover) { S.hover = a; draw(); }
+  });
+  canvas.addEventListener('mouseleave', () => {
+    if (S.hover) { S.hover = null; draw(); }
   });
 
   // 滚轮 = 整数倍缩放（1x…6x）
@@ -290,6 +315,8 @@
       await window.DS.setConfig({ refreshMs: STEPS[i] });
     } else if (a === 'settings') {
       window.DS.openSettings();
+    } else if (a === 'close') {
+      window.DS.minimize();
     } else if (a === 'refresh-now') {
       const vw = await window.DS.refresh();
       if (vw) { S.view = vw; S.cfg = vw.cfg; draw(); }
