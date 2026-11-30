@@ -152,7 +152,7 @@
     const bal0 = v && v.balance;
     const bt = window.Billing.bjt(now);
     const btSec = Math.floor(bt.sec);
-    run(o, `${p2(Math.floor(btSec / 3600))}:${p2(Math.floor((btSec % 3600) / 60))}:${p2(btSec % 60)}`,
+    run(o, `${p2(Math.floor(btSec / 3600))}:${p2(Math.floor((btSec % 3600) / 60))}`,
       W - 30, 4, PAL.yellow, 12, { align: 'right', shadow: PAL.plumDark });
     addHit(W - 22, 4, 14, 12, 'close');
     // 关闭按钮悬停高亮
