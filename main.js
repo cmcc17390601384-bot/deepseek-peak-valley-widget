@@ -848,7 +848,7 @@ let quitting = false;
 let lastGoodPos = null;
 
 function windowSize(scale) {
-  return { width: 320 * scale, height: 190 * scale };
+  return { width: 320 * scale, height: 184 * scale };
 }
 
 /* ---------- 位置：固定预设 + 多屏失效回退 ---------- */
