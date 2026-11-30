@@ -63,6 +63,13 @@
     $('priceSrc').textContent = src;
     $('syncHint').textContent = v.pricing.error ? `上次同步失败：${v.pricing.error}` : '';
 
+    try {
+      const pe = await window.DS.proxyEnvGet();
+      const set = Object.entries(pe.env || {}).filter(([, val]) => val);
+      envLine.innerHTML = set.length
+        ? '环境变量已指向代理：<code>' + set.map(([k]) => k).join(', ') + '</code>（新开的终端生效）'
+        : '环境变量未设置。一键设置后，新开的终端里 <code>OPENAI_BASE_URL</code> 等会指向本地代理，调用才会被统计。';
+    } catch {}
     const t = v.today || {};
     const pctRaw = (t.coverage || 0) * 100;
     const pct = pctRaw > 0 && pctRaw < 1 ? pctRaw.toFixed(2) : String(Math.round(pctRaw));

@@ -27,6 +27,29 @@
     '.KKK.',
     '..K..',
   ];
+
+  /** 眨眼帧：眼睛变成一条暗线 */
+  const WHALE_BLINK = WHALE.map((row, i) => {
+    if (i === 7) return '.BBKKBBBBBBBB...';
+    if (i === 8) return '.BBBBBBBBBBBB...';
+    return row;
+  });
+
+  /** 角色状态：水花帧（用于技能/喷水） */
+  const WHALE_SPOUT = [
+    '................',
+    '..S..S...S......',
+    '...SS...S.S.....',
+    '....S....S......',
+    '....BBBBBBBB....',
+    '..BBBBBBBBBBB...',
+    '.BBBBBBBBBBBB...',
+    '.BBWWBBBBBBBB...',
+    '.BBWKBBBBBBBB...',
+    '..BBBBBBBBBB....',
+    '...dddddddd.....',
+    '................',
+  ];
   const PAL = {
     B: '#4D6BFE',
     d: '#2B3BB8',
@@ -34,5 +57,5 @@
     K: '#0B1024',
     S: '#5FD2FF',
   };
-  return { WHALE, ARROW, PAL };
+  return { WHALE, WHALE_BLINK, WHALE_SPOUT, ARROW, PAL };
 });

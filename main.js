@@ -335,6 +335,7 @@ function readUsageToday() {
   const agg = {
     key, hit: 0, miss: 0, out: 0, tokens: 0, entries: 0, cost: 0,
     peakTokens: 0, offTokens: 0, peakCost: 0, offCost: 0, models: {},
+    recent60: 0, lastAt: 0,
   };
   for (const line of text.split(/\r?\n/)) {
     const s = line.trim();
@@ -357,6 +358,9 @@ function readUsageToday() {
     agg.miss += missTok;
     agg.out += outTok;
     agg.tokens += hitTok + missTok + outTok || inTok + outTok;
+    // 最近 60 秒的吞吐
+    if (t >= Date.now() - 60000) agg.recent60 += hitTok + missTok + outTok;
+    if (t > (agg.lastAt || 0)) agg.lastAt = t;
     agg.cost += cost;
     agg.entries++;
     if (phaseName === 'peak') { agg.peakTokens += hitTok + missTok + outTok; agg.peakCost += cost; }
@@ -453,8 +457,7 @@ function scheduleMidnightSnapshot() {
  * 视图
  * ------------------------------------------------------------------ */
 function buildView() {
-  const u = readUsageToday();
-  const ph = phaseNow();
+  const u = readUsageToday();  const ph = phaseNow();
   const models = PRICING.models || {};
   const modelKeys = Object.keys(models);
   // 今日用得最多的模型，没有就用第一个
@@ -481,6 +484,10 @@ function buildView() {
     }
   }
   lastCoverage = coverage;
+  // 最近 60 秒的 token 速率（用于角色「过载」状态）
+  const nowMs = Date.now();
+  const rate60 = u.recent60 || 0;
+  const lastUsageAt = u.lastAt || 0;
   return {
     now: Date.now(),
     cfg: publicConfig(),
@@ -514,6 +521,8 @@ function buildView() {
       offCost: u.offCost,
       impliedTokens,
       coverage,
+      rate60,
+      lastUsageAt,
       models: u.models || {},
     },
     proxy: { port: CONFIG.proxyPort, url: `http://127.0.0.1:${CONFIG.proxyPort}/v1` },
@@ -1351,10 +1360,55 @@ ipcMain.handle('pricing:sync', async () => {
   broadcast();
   return { ok: !syncState.error, error: syncState.error, pricingAt: syncState.pricingAt, holidaysAt: syncState.holidaysAt };
 });
+
+/* ---- 一键把客户端指向本地代理（用户级环境变量） ---- */
+const PROXY_ENV_KEYS = ['OPENAI_BASE_URL', 'OPENAI_API_BASE', 'ANTHROPIC_BASE_URL', 'DEEPSEEK_BASE_URL'];
+
+function proxyUrl() {
+  return `http://127.0.0.1:${CONFIG.proxyPort}/v1`;
+}
+
+function readProxyEnv() {
+  const out = {};
+  for (const k of PROXY_ENV_KEYS) {
+    let v = process.env[k] || '';
+    if (!v) {
+      try {
+        const r = require('node:child_process').execSync(`reg query HKCU\\Environment /v ${k}`, { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+        const m = r.match(/REG_\w+\s+(.+)/);
+        if (m) v = m[1].trim();
+      } catch {}
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+function setProxyEnv(on) {
+  const url = proxyUrl();
+  const results = [];
+  for (const k of PROXY_ENV_KEYS) {
+    try {
+      if (on) {
+        process.env[k] = url;
+        require('node:child_process').execFileSync('setx', [k, url], { stdio: 'ignore' });
+      } else {
+        delete process.env[k];
+        require('node:child_process').execFileSync('reg', ['delete', 'HKCU\\Environment', '/v', k, '/f'], { stdio: 'ignore' });
+      }
+      results.push({ key: k, ok: true });
+    } catch (e) {
+      results.push({ key: k, ok: false, error: String(e.message || e) });
+    }
+  }
+  return { url, results };
+}
 ipcMain.handle('app:quit', () => app.quit());
 ipcMain.handle('app:openDataDir', () => shell.openPath(app.getPath('userData')));
 ipcMain.handle('cfg:get', () => ({ ...CONFIG, pub: publicConfig() }));
 ipcMain.handle('update:check', () => { checkUpdates(false); return true; });
+ipcMain.handle('proxy:envGet', () => ({ url: proxyUrl(), env: readProxyEnv() }));
+ipcMain.handle('proxy:envSet', (e, on) => setProxyEnv(!!on));
 ipcMain.handle('app:menu', () => { openAppMenu(); return true; });
 ipcMain.handle('app:hide', () => { hideWidget(); return true; });
 ipcMain.handle('app:minimize', () => { hideWidget(); return true; });

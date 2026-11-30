@@ -208,11 +208,18 @@
     }
     text(o, name, 11, 20, accent, nameSize, { family: P().HEAVY });
     if (blinkOn) icon(o, 'tri', 11 + nameW + 5, 30, accent, 1);
-    art(o, ART.WHALE, ART.PAL, 96, 20, 2, { hide: blinkOn ? null : (ty) => ty >= 1 && ty <= 3 });
+
+    const nowP = performance.now();
+    petSnapshot();
+    drawPet(isOff, nowP);
 
     const cd = window.Billing.fmtCountdown(phase.remainSec);
     text(o, `→ ${window.Billing.fmtClock(phase.nextBoundarySec)} 切换`, W - 9, 20, PAL.violet, 12, { align: 'right' });
     run(o, cd, W - 9, 32, PAL.neon, 16, { align: 'right', shadow: PAL.hotDim });
+    // 吞吐读数
+    if (PET.rate > 0) {
+      run(o, `${PET.rate} tok/s`, 10, 39, PET.overclock ? PAL.hot : PAL.neonDim, 10);
+    }
 
     const done = phase.segFrac;
     const barX = 10, barY = 50, barW = W - 19, barH = 4;
@@ -302,6 +309,64 @@
     c.drawImage(off, 0, 0, canvas.width, canvas.height);
   }
 
+  /* 角色绘制（供全量重绘与局部重绘共用） */
+  function drawPet(isOff, nowP) {
+    const { rect, text, run, art } = P();
+    const ART = window.Art;
+    /* --- 赛博鲸（角色）：呼吸浮动 / 眨眼 / 喷水 / 光环 / 过载闪电 --- */
+    const petFrame = nowP < PET.spoutUntil ? ART.WHALE_SPOUT : (PET.blink ? ART.WHALE_BLINK : ART.WHALE);
+    const petY = 20 + PET.bob;
+    // 底部光环
+    const auraCol = PET.overclock ? (Math.floor(nowP / 130) % 2 ? PAL.neon : PAL.hot)
+      : (PET.low ? PAL.hot : (isOff ? PAL.acid : PAL.red));
+    const auraDim = PET.overclock ? PAL.hotDim : (isOff ? PAL.greenDark : PAL.redDark);
+    for (let i = -16; i <= 16; i++) {
+      const y = 47 + Math.round(Math.abs(i) * 0.16);
+      rect(o, 112 + i, y, 1, 1, i % 2 === 0 ? auraCol : auraDim);
+    }
+    art(o, petFrame, ART.PAL, 96, petY, 2);
+    // 过载：两侧电弧
+    if (PET.overclock) {
+      const ph = Math.floor(nowP / 130) % 2;
+      for (let i = 0; i < 6; i++) {
+        rect(o, 92 - (i % 2 ? 2 : 0) + ph, 24 + i * 3, 1, 2, PAL.neon);
+        rect(o, 132 + (i % 2 ? 0 : 2) - ph, 26 + i * 3, 1, 2, PAL.hot);
+      }
+    }
+    // 余额不足：警示叹号
+    if (PET.low && Math.floor(nowP / 400) % 2 === 0) {
+      text(o, '!', 88, 22, PAL.hot, 14, { shadow: PAL.ink });
+      text(o, 'LOW', 84, 36, PAL.hot, 10);
+    }
+
+  }
+
+  /* 角色所在区域：局部重绘用，避免整屏重画 */
+  const PET_RX = 82, PET_RY = 16, PET_RW = 60, PET_RH = 36;
+  const petBase = document.createElement('canvas');
+  petBase.width = PET_RW; petBase.height = PET_RH;
+  const petBaseCtx = petBase.getContext('2d');
+
+  function petSnapshot() {
+    petBaseCtx.clearRect(0, 0, PET_RW, PET_RH);
+    petBaseCtx.drawImage(off, PET_RX, PET_RY, PET_RW, PET_RH, 0, 0, PET_RW, PET_RH);
+  }
+
+  /** 只重画角色那一小块并推送到可见画布 */
+  function petRepaint(isOff) {
+    o.clearRect(PET_RX, PET_RY, PET_RW, PET_RH);
+    o.drawImage(petBase, 0, 0, PET_RW, PET_RH, PET_RX, PET_RY, PET_RW, PET_RH);
+    drawPet(isOff, performance.now());
+    // 补上该区域的扫描线，保持纹理一致
+    o.fillStyle = 'rgba(0,0,0,0.10)';
+    for (let y = PET_RY; y < PET_RY + PET_RH; y += 3) o.fillRect(PET_RX, y, PET_RW, 1);
+    const c = canvas.getContext('2d');
+    c.imageSmoothingEnabled = false;
+    const k = canvas.width / W;
+    c.clearRect(PET_RX * k, PET_RY * k, PET_RW * k, PET_RH * k);
+    c.drawImage(off, PET_RX, PET_RY, PET_RW, PET_RH, PET_RX * k, PET_RY * k, PET_RW * k, PET_RH * k);
+  }
+
   /* ---------------- 16bit 赛博特效 ----------------
    * 静止时零开销：只有特效播放期间才跑 requestAnimationFrame。
    *   sweep    每次刷新：霓虹扫描线自上而下
@@ -314,7 +379,7 @@
     queue: [], cur: null, timer: 0,
     lastTok: null, lastSpend: null, lastSecond: -1, lastPeak: null,
   };
-  const DUR = { sweep: 320, coins: 980, million: 1500, shift: 1100 };
+  const DUR = { sweep: 220, coins: 900, million: 1400, shift: 1000, burst: 700 };
   const baseSnapshot = document.createElement('canvas');
   baseSnapshot.width = W; baseSnapshot.height = H;
   const snapCtx = baseSnapshot.getContext('2d');
@@ -439,6 +504,31 @@
       return;
     }
 
+    if (fx.type === 'burst') {
+      // 从鲸鱼头顶射出的能量束 + 扩散环 + 火花
+      const cx = 112;
+      const headY = Math.max(20, 24 - Math.round(5 * p));
+      for (let y = headY; y < 44; y++) {
+        if ((y + Math.floor(p * 30)) % 3 === 0) rect(o, cx - 1, y, 1, 1, pal.neonDim);
+        rect(o, cx, y, 1, 1, y % 2 ? pal.white : pal.neon);
+        if (y > headY + 6) rect(o, cx + 1, y, 1, 1, pal.hotDim);
+      }
+      rect(o, cx - 1, headY - 2, 3, 2, pal.white);
+      const r = 5 + p * 26;
+      for (let a = 0; a < 26; a++) {
+        const ang = (a / 26) * Math.PI * 2;
+        const x = Math.round(cx + Math.cos(ang) * r);
+        const y = Math.round(40 + Math.sin(ang) * r * 0.36);
+        if (p < 0.8) rect(o, x, y, 1, 1, a % 2 ? pal.neon : pal.hot);
+      }
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + 0.4;
+        const rr = 8 + p * 34;
+        rect(o, Math.round(cx + Math.cos(ang) * rr), Math.round(34 + Math.sin(ang) * rr * 0.5), 1, 1, pal.yellow);
+      }
+      return;
+    }
+
     if (fx.type === 'shift') {
       if (p < 0.22) {
         for (let y = 3; y < H - 3; y += 3) hline(o, 2, y, W - 4, y % 6 ? pal.neonDim : pal.hotDim);
@@ -458,7 +548,7 @@
     }
   }
 
-  /** 数据变化时检查里程碑 */
+  /** 数据变化时检查里程碑与角色状态 */
   function checkMilestones(v) {
     const t = (v && v.today) || {};
     const tok = Number(t.tokens) || 0;
@@ -468,8 +558,51 @@
     if (Math.floor(spend / 10) > Math.floor((FX.lastSpend || 0) / 10)) {
       fxPush('coins', { amount: Math.floor(spend / 10) * 10 });
     }
+    // 每来一次新调用：鲸鱼喷水 + 技能光束
+    if (tok > (FX.lastTok || 0)) {
+      PET.spoutUntil = performance.now() + 800;
+      fxPush('burst', {});
+    }
     FX.lastTok = tok;
     FX.lastSpend = spend;
+
+    // 角色状态
+    PET.rate = Number(t.rate60) || 0;
+    PET.overclock = PET.rate >= 500;
+    const bal = v && v.balance;
+    PET.low = !!(bal && bal.ok && Number(bal.total) < 10);
+  }
+
+  /* ---------------- 角色循环：呼吸浮动 / 眨眼 / 过载帧 ---------------- */
+  const PET = {
+    bob: 0, blink: 0, blinkUntil: 0, nextBlink: 0, spoutUntil: 0,
+    timer: 0, rate: 0, overclock: false, low: false, key: '',
+  };
+
+  function petTick() {
+    PET.timer = setTimeout(petTick, 320);
+    if (document.hidden) return;
+    if (!fxOn()) return;                 // 动画特效关闭时角色静止
+    const now = performance.now();
+    const bob = Math.floor(now / 520) % 2;
+    if (now > PET.nextBlink) {
+      PET.blinkUntil = now + 150;
+      PET.nextBlink = now + 3200 + Math.random() * 3200;
+    }
+    const blink = now < PET.blinkUntil ? 1 : 0;
+    const phase = PET.overclock ? Math.floor(now / 130) % 2 : 0;
+    const lowPh = PET.low ? Math.floor(now / 400) % 2 : 0;
+    const key = `${bob}${blink}${phase}${lowPh}${PET.rate > 0 ? 1 : 0}`;
+    if (key !== PET.key) {
+      PET.key = key;
+      PET.bob = bob;
+      PET.blink = blink;
+      if (!FX.timer) {
+        const pricing = (S.view && S.view.pricing) || { windows: window.Billing.FALLBACK_PRICING.windows, models: {} };
+        const ph = window.Billing.phase(pricing, S.view && S.view.holidays, Date.now());
+        petRepaint(!ph.peak);            // 只重画角色所在的一小块
+      }
+    }
   }
 
   function tick() {
@@ -575,6 +708,8 @@
     window.DS.onOpenSettings(() => openSettings());
     window.DS.onRedraw(() => { draw(); });
     window.DS.onFx && window.DS.onFx((type) => fxPush(type, { amount: 10, label: 'PEAK ▲' }));
+
+    petTick();   // 角色循环：呼吸 / 眨眼 / 过载 / 低电
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'F2') { e.preventDefault(); openSettings(); }
