@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('DS', {
   setConfig: (patch) => ipcRenderer.invoke('cfg:set', patch),
   getConfig: () => ipcRenderer.invoke('cfg:get'),
   checkUpdates: () => ipcRenderer.invoke('update:check'),
+  syncPricing: () => ipcRenderer.invoke('pricing:sync'),
   trayMenu: () => ipcRenderer.invoke('app:trayMenu'),
   openSettings: () => ipcRenderer.invoke('settings:open'),
   closeSettings: () => ipcRenderer.invoke('settings:close'),

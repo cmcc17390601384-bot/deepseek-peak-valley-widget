@@ -7,22 +7,12 @@ const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, shell, dia
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const https = require('node:https');
 const zlib = require('node:zlib');
-const vm = require('node:vm');
 const readline = require('node:readline');
 const { spawn } = require('node:child_process');
 const Art = require('./renderer/art.js');
-
-/** 复用渲染层的峰谷算法，供托盘/悬浮提示使用 */
-const ScheduleRef = { api: null };
-function loadSchedule() {
-  try {
-    const ctx = { window: {} };
-    vm.createContext(ctx);
-    vm.runInContext(fs.readFileSync(path.join(__dirname, 'renderer', 'schedule.js'), 'utf8'), ctx);
-    ScheduleRef.api = ctx.window.Schedule;
-  } catch (e) { console.error('schedule load failed', e.message); }
-}
+const Billing = require('./renderer/billing.js');
 
 const RELOAD_ARG = process.argv.includes('--reload');
 const SHOT = process.argv.includes('--shot');
@@ -46,8 +36,11 @@ const DEFAULT_CONFIG = {
   checkUpdateOnStart: true, // 启动后静默检查更新
   offPeak: [['00:30', '08:30']],  // 谷时窗口（本地时间 HH:MM），其余为峰时
   usageLogPath: '',         // 自定义 usage.jsonl 路径，空 = 应用数据目录
-  usagePort: 7788,          // 本地用量上报端口 http://127.0.0.1:7788/usage
-  price: { in: 2, out: 8, cacheHit: 0.5, offPeakFactor: 0.5 }, // 元 / 百万 token
+  usagePort: 7788,          // 手动上报口 http://127.0.0.1:7788/usage
+  proxyPort: 7789,          // 官方计费代理 http://127.0.0.1:7789/v1（客户端指这里）
+  proxyKeyless: true,       // 客户端没带 Key 时自动补上配置里的 Key
+  syncPricingHours: 12,     // 官方价格/节假日同步周期
+  price: { in: 2, out: 8, cacheHit: 0.5, offPeakFactor: 0.5 }, // 旧版估算用，现由官方价格接管
   windowPos: null,
 };
 const REFRESH_STEPS = [250, 500, 1000, 2000, 5000, 10000, 30000];
@@ -81,6 +74,8 @@ function loadConfig() {
   CONFIG.apiPollMs = clampNum(CONFIG.apiPollMs, 5000, 3600000, 30000);
   CONFIG.scale = clampNum(CONFIG.scale, 1, 6, 2);
   CONFIG.gameGuardPollMs = clampNum(CONFIG.gameGuardPollMs, 1000, 30000, 3000);
+  CONFIG.proxyPort = clampNum(CONFIG.proxyPort, 1024, 65535, 7789);
+  CONFIG.syncPricingHours = clampNum(CONFIG.syncPricingHours, 1, 168, 12);
   if (!['off', 'topmost', 'hide'].includes(CONFIG.gameGuard)) CONFIG.gameGuard = 'topmost';
   CONFIG.autoLaunch = !!CONFIG.autoLaunch;
   STATE = { ...STATE, ...readJson(fileState(), {}) };
@@ -106,11 +101,192 @@ function publicConfig() {
     price: CONFIG.price,
     usagePort: CONFIG.usagePort,
     usageLogPath: CONFIG.usageLogPath,
+    proxyPort: CONFIG.proxyPort,
     usageFilePath: usageFile(),
     dataDir: app.getPath('userData'),
     version: app.getVersion(),
     packaged: app.isPackaged,
   };
+}
+
+/* ------------------------------------------------------------------ *
+ * 官方价格 / 峰谷规则 / 法定节假日
+ *   价格页：https://api-docs.deepseek.com/zh-cn/quick_start/pricing
+ *   节假日：https://timor.tech/api/holiday/year/{year}（国务院放假安排）
+ * ------------------------------------------------------------------ */
+let PRICING = JSON.parse(JSON.stringify(Billing.FALLBACK_PRICING));
+let HOLIDAYS = {};
+let syncState = { pricingAt: 0, holidaysAt: 0, error: '' };
+
+const filePricing = () => path.join(app.getPath('userData'), 'pricing.json');
+const fileHolidays = () => path.join(app.getPath('userData'), 'holidays.json');
+
+function stripTags(s) {
+  return String(s)
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** 从官方价格页解析模型价格表 */
+function parsePriceTable(html) {
+  const tables = html.match(/<table[\s\S]*?<\/table>/g) || [];
+  const t = tables[0];
+  if (!t) return null;
+  const rows = (t.match(/<tr[\s\S]*?<\/tr>/g) || []).map((tr) =>
+    (tr.match(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/g) || []).map(stripTags));
+  const header = rows.find((r) => r.some((c) => /deepseek-/.test(c)));
+  if (!header) return null;
+  const models = header.filter((c) => /deepseek-/.test(c)).map((c) => c.replace(/\(\d+\)/g, '').trim());
+  if (!models.length) return null;
+  const out = {};
+  models.forEach((m) => { out[m] = { peak: {}, off: {} }; });
+
+  const num = (s) => {
+    const m = String(s).match(/([\d.]+)/);
+    return m ? Number(m[1]) : null;
+  };
+
+  let metric = null;
+  for (const r of rows) {
+    const flat = r.join('|');
+    if (/缓存命中/.test(flat) || /CACHE HIT/i.test(flat)) metric = 'hit';
+    else if (/缓存未命中/.test(flat) || /CACHE MISS/i.test(flat)) metric = 'miss';
+    else if (/(tokens\s*输出|输出)/.test(flat) || /OUTPUT TOKENS/i.test(flat)) metric = 'out';
+    if (!metric) continue;
+    const isOff = /空闲时段|OFF-PEAK/i.test(flat);
+    const isPeak = /高峰时段|PEAK/i.test(flat) && !isOff;
+    if (!isOff && !isPeak) continue;
+    const vals = r.filter((c) => /[\d.]/.test(c) && /[元$¥]/.test(c)).map(num);
+    if (vals.length < models.length) continue;
+    models.forEach((m, i) => {
+      const v = vals[i];
+      if (v != null) out[m][isOff ? 'off' : 'peak'][metric] = v;
+    });
+  }
+  for (const m of models) {
+    for (const ph of ['peak', 'off']) {
+      const row = out[m][ph];
+      if (row.hit == null || row.miss == null || row.out == null) return null;
+    }
+  }
+  return out;
+}
+
+/** 解析「9:00 - 12:00、14:00 - 18:00 为高峰时段」 */
+function parseWindows(html) {
+  const text = stripTags(html);
+  const idx = text.indexOf('为高峰时段') >= 0 ? text.indexOf('为高峰时段') : text.indexOf('PEAK');
+  const seg = idx >= 0 ? text.slice(Math.max(0, idx - 160), idx + 30) : text;
+  const found = [...seg.matchAll(/(\d{1,2})\s*[:：]\s*(\d{2})\s*[-–—~]\s*(\d{1,2})\s*[:：]\s*(\d{2})/g)]
+    .map((m) => [Number(m[1]), Number(m[3])])
+    .filter(([a, b]) => a >= 0 && a < 24 && b > a && b <= 24);
+  return found.length ? found : null;
+}
+
+function loadPricingState() {
+  const p = readJson(filePricing(), null);
+  if (p && p.models && p.fetchedAt) {
+    PRICING = p;
+    syncState.pricingAt = p.fetchedAt;
+  }
+  const h = readJson(fileHolidays(), null);
+  if (h && h.years) {
+    HOLIDAYS = h.years;
+    syncState.holidaysAt = h.at || 0;
+  }
+  applyPricingCurrency();
+}
+
+function applyPricingCurrency() {
+  const usd = BALANCE && BALANCE.currency === 'USD';
+  if (usd && PRICING.modelsUsd) {
+    PRICING.models = PRICING.modelsUsd;
+    PRICING.currency = 'USD';
+  } else if (PRICING.modelsCny) {
+    PRICING.models = PRICING.modelsCny;
+    PRICING.currency = 'CNY';
+  }
+}
+
+async function syncPricing(force) {
+  const now = Date.now();
+  const every = CONFIG.syncPricingHours * 3600000;
+  if (!force && syncState.pricingAt && now - syncState.pricingAt < every) return false;
+  try {
+    const zhRes = await fetch('https://api-docs.deepseek.com/zh-cn/quick_start/pricing', {
+      signal: AbortSignal.timeout(15000),
+      headers: { 'User-Agent': 'deepseek-peak-widget' },
+    });
+    const zhHtml = zhRes.ok ? await zhRes.text() : '';
+    let enHtml = '';
+    try {
+      const enRes = await fetch('https://api-docs.deepseek.com/quick_start/pricing', {
+        signal: AbortSignal.timeout(15000),
+        headers: { 'User-Agent': 'deepseek-peak-widget' },
+      });
+      if (enRes.ok) enHtml = await enRes.text();
+    } catch {}
+    const cny = zhHtml ? parsePriceTable(zhHtml) : null;
+    const usd = enHtml ? parsePriceTable(enHtml) : null;
+    const windows = (zhHtml && parseWindows(zhHtml)) || (enHtml && parseWindows(enHtml)) || PRICING.windows;
+    if (cny) {
+      PRICING = {
+        source: 'official',
+        fetchedAt: now,
+        url: 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing',
+        currency: 'CNY',
+        windows: windows || Billing.FALLBACK_PRICING.windows,
+        models: cny,
+        modelsCny: cny,
+        modelsUsd: usd || PRICING.modelsUsd || null,
+      };
+      syncState.pricingAt = now;
+      syncState.error = '';
+      writeJson(filePricing(), PRICING);
+    } else {
+      syncState.error = '官方价格页解析失败';
+    }
+  } catch (e) {
+    syncState.error = String(e.message || e);
+    console.error('pricing sync:', syncState.error);
+  }
+  applyPricingCurrency();
+  broadcast();
+  return true;
+}
+
+async function syncHolidays(force) {
+  const now = Date.now();
+  const every = CONFIG.syncPricingHours * 3600000;
+  if (!force && syncState.holidaysAt && now - syncState.holidaysAt < every) return false;
+  const bjYear = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', year: 'numeric' }).format(new Date()));
+  const years = { ...HOLIDAYS };
+  for (const y of [bjYear, bjYear + 1]) {
+    try {
+      const r = await fetch(`https://timor.tech/api/holiday/year/${y}`, {
+        signal: AbortSignal.timeout(12000),
+        headers: { 'User-Agent': 'deepseek-peak-widget' },
+      });
+      if (!r.ok) continue;
+      const j = await r.json();
+      const rest = [], makeup = [];
+      for (const [k, v] of Object.entries(j.holiday || {})) (v && v.holiday ? rest : makeup).push(k);
+      if (rest.length) years[String(y)] = { rest, makeup };
+    } catch {}
+  }
+  if (Object.keys(years).length) {
+    HOLIDAYS = years;
+    syncState.holidaysAt = now;
+    writeJson(fileHolidays(), { at: now, years });
+  }
+  return true;
+}
+
+function phaseNow(ms) {
+  return Billing.phase(PRICING, HOLIDAYS, ms || Date.now());
 }
 
 /* ------------------------------------------------------------------ *
@@ -130,7 +306,10 @@ function dayKey(d = new Date()) {
 function readUsageToday() {
   const file = usageFile();
   let st;
-  try { st = fs.statSync(file); } catch { usageCache = { key: 'miss', tokensIn: 0, tokensOut: 0, entries: 0, total: 0 }; return usageCache; }
+  try { st = fs.statSync(file); } catch {
+    usageCache = { key: 'miss', hit: 0, miss: 0, out: 0, tokens: 0, entries: 0, cost: 0, peakTokens: 0, offTokens: 0, peakCost: 0, offCost: 0, models: {} };
+    return usageCache;
+  }
   const key = `${file}|${st.mtimeMs}|${st.size}|${dayKey()}`;
   if (usageCache.key === key) return usageCache;
 
@@ -148,19 +327,40 @@ function readUsageToday() {
   const now = new Date();
   const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const t1 = t0 + 86400000;
-  let tokensIn = 0, tokensOut = 0, entries = 0;
+  const agg = {
+    key, hit: 0, miss: 0, out: 0, tokens: 0, entries: 0, cost: 0,
+    peakTokens: 0, offTokens: 0, peakCost: 0, offCost: 0, models: {},
+  };
   for (const line of text.split(/\r?\n/)) {
     const s = line.trim();
     if (!s || s[0] !== '{') continue;
     let rec; try { rec = JSON.parse(s); } catch { continue; }
     const t = Number(rec.t || rec.ts || 0);
     if (!(t >= t0 && t < t1)) continue;
-    tokensIn += Number(rec.in || rec.input || 0) || 0;
-    tokensOut += Number(rec.out || rec.output || 0) || 0;
-    entries++;
+    const inTok = Number(rec.in || rec.input || 0) || 0;
+    const outTok = Number(rec.out || rec.output || 0) || 0;
+    const hitTok = Number(rec.hit || 0) || 0;
+    const missTok = Number(rec.miss != null ? rec.miss : Math.max(0, inTok - hitTok)) || 0;
+    // 老记录没有 cost：按当时的官方价格补算
+    let cost = Number(rec.cost);
+    if (!Number.isFinite(cost)) {
+      const ph = rec.phase || (Billing.phase(PRICING, HOLIDAYS, t).peak ? 'peak' : 'off');
+      cost = Billing.costOf(PRICING, rec.model, ph === 'peak', hitTok, missTok, outTok).cost;
+    }
+    const phaseName = rec.phase === 'peak' ? 'peak' : 'off';
+    agg.hit += hitTok;
+    agg.miss += missTok;
+    agg.out += outTok;
+    agg.tokens += hitTok + missTok + outTok || inTok + outTok;
+    agg.cost += cost;
+    agg.entries++;
+    if (phaseName === 'peak') { agg.peakTokens += hitTok + missTok + outTok; agg.peakCost += cost; }
+    else { agg.offTokens += hitTok + missTok + outTok; agg.offCost += cost; }
+    const mk = rec.model || 'unknown';
+    agg.models[mk] = (agg.models[mk] || 0) + 1;
   }
-  usageCache = { key, tokensIn, tokensOut, entries, total: tokensIn + tokensOut };
-  return usageCache;
+  usageCache = agg;
+  return agg;
 }
 
 /* ------------------------------------------------------------------ *
@@ -219,18 +419,48 @@ function accountBalance(total, currency) {
  * ------------------------------------------------------------------ */
 function buildView() {
   const u = readUsageToday();
+  const ph = phaseNow();
+  const models = PRICING.models || {};
+  const modelKeys = Object.keys(models);
+  // 今日用得最多的模型，没有就用第一个
+  let topModel = modelKeys[0] || null;
+  let best = -1;
+  for (const [m, n] of Object.entries(u.models || {})) {
+    if (n > best) { best = n; topModel = Billing.resolveModelKey(models, m) || m; }
+  }
+  const priceNow = topModel ? Billing.priceFor(PRICING, topModel, ph.peak) : null;
   return {
     now: Date.now(),
     cfg: publicConfig(),
     balance: BALANCE,
+    pricing: {
+      source: PRICING.source,
+      fetchedAt: PRICING.fetchedAt,
+      currency: PRICING.currency || 'CNY',
+      windows: (PRICING.windows || Billing.FALLBACK_PRICING.windows),
+      models,
+      topModel,
+      priceNow,
+      holidaysYears: Object.keys(HOLIDAYS || {}).length,
+      holidaysAt: syncState.holidaysAt,
+      error: syncState.error,
+    },
     today: {
       day: dayKey(),
       spend: Number(STATE.spend) || 0,
-      tokensIn: u.tokensIn,
-      tokensOut: u.tokensOut,
-      tokens: u.total,
+      tokens: u.tokens,
+      hit: u.hit,
+      miss: u.miss,
+      out: u.out,
+      cost: u.cost,
       entries: u.entries,
+      peakTokens: u.peakTokens,
+      offTokens: u.offTokens,
+      peakCost: u.peakCost,
+      offCost: u.offCost,
+      models: u.models || {},
     },
+    proxy: { port: CONFIG.proxyPort, url: `http://127.0.0.1:${CONFIG.proxyPort}/v1` },
     lastPollAt,
     nextPollAt,
     game: gameActive ? (gameProc || 'fullscreen') : '',
@@ -243,7 +473,7 @@ function broadcast() {
   if (!win || win.isDestroyed()) return;
   const v = buildView();
   // 负载去重：内容没变就不发 IPC
-  const sig = JSON.stringify([v.balance, v.today, v.cfg.refreshMs, v.cfg.scale, v.cfg.autoLaunch, v.cfg.gameGuard, v.game, v.nextPollAt > 0]);
+  const sig = JSON.stringify([v.balance, v.today, v.pricing.source, v.pricing.models, v.pricing.priceNow, v.cfg.refreshMs, v.cfg.scale, v.cfg.autoLaunch, v.cfg.gameGuard, v.game, v.nextPollAt > 0]);
   if (sig === lastViewSig) return;
   lastViewSig = sig;
   win.webContents.send('view', v);
@@ -272,7 +502,188 @@ function scheduleNextPoll() {
 }
 
 /* ------------------------------------------------------------------ *
- * 本地用量上报口
+ * 用量落盘（代理与手动上报共用）
+ * ------------------------------------------------------------------ */
+function appendUsage(rec) {
+  const t = Number(rec.t) || Date.now();
+  const ph = phaseNow(t);
+  const hit = Number(rec.hit || 0) || 0;
+  const miss = Number(rec.miss != null ? rec.miss : rec.in) || 0;
+  const out = Number(rec.out || 0) || 0;
+  const { cost, price } = Billing.costOf(PRICING, rec.model, ph.peak, hit, miss, out);
+  const line = {
+    t,
+    model: String(rec.model || ''),
+    phase: ph.peak ? 'peak' : 'off',
+    hit, miss, out,
+    in: hit + miss,
+    cost: Number(cost.toFixed(6)),
+    price: `${price.miss}/${price.out}`,
+    status: rec.status || 200,
+    ms: rec.ms || 0,
+  };
+  try {
+    fs.mkdirSync(path.dirname(usageFile()), { recursive: true });
+    fs.appendFileSync(usageFile(), JSON.stringify(line) + '\n', 'utf8');
+    usageCache.key = '';
+    broadcast();
+  } catch (e) { console.error('usage write:', e.message); }
+  return line;
+}
+
+/* ------------------------------------------------------------------ *
+ * 官方计费代理：客户端把 base_url 指到 http://127.0.0.1:7789/v1
+ *   请求原样转发到 api.deepseek.com，从官方响应里取 usage 落盘
+ * ------------------------------------------------------------------ */
+let proxyServer = null;
+
+function extractUsage(obj) {
+  const u = (obj && obj.usage) || (obj && obj.message && obj.message.usage) || null;
+  if (!u) return null;
+  const hit = Number(u.prompt_cache_hit_tokens ?? u.cache_read_input_tokens ?? 0) || 0;
+  const prompt = Number(u.prompt_tokens ?? u.input_tokens ?? 0) || 0;
+  const miss = Number(u.prompt_cache_miss_tokens != null ? u.prompt_cache_miss_tokens : Math.max(0, prompt - hit)) || 0;
+  const out = Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0;
+  if (!prompt && !out) return null;
+  return { hit, miss, out };
+}
+
+function startProxy() {
+  if (proxyServer) { try { proxyServer.close(); } catch {} proxyServer = null; }
+  const port = clampNum(CONFIG.proxyPort, 1024, 65535, 7789);
+  proxyServer = http.createServer(async (req, res) => {
+    const send = (code, obj) => {
+      res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify(obj));
+    };
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Headers': '*',
+        'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+      });
+      res.end();
+      return;
+    }
+    if (req.method === 'GET' && (req.url === '/' || req.url === '/health')) {
+      send(200, {
+        ok: true,
+        hint: '把客户端 base_url 指到 http://127.0.0.1:' + port + '/v1',
+        proxy: `http://127.0.0.1:${port}/v1`,
+        usageFile: usageFile(),
+      });
+      return;
+    }
+
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      let raw = Buffer.concat(chunks);
+      let payload = null;
+      try { payload = raw.length ? JSON.parse(raw.toString('utf8')) : null; } catch {}
+
+      // 流式请求补上 include_usage，确保官方在最后一块吐出 usage
+      if (payload && payload.stream === true && !payload.stream_options) {
+        payload.stream_options = { include_usage: true };
+        raw = Buffer.from(JSON.stringify(payload), 'utf8');
+      }
+
+      const headers = {};
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lk = k.toLowerCase();
+        if (['host', 'content-length', 'connection', 'accept-encoding', 'transfer-encoding',
+          'expect', 'keep-alive', 'upgrade', 'te', 'trailer', 'proxy-connection'].includes(lk)) continue;
+        if (lk.startsWith('sec-') || lk.startsWith('x-forwarded-')) continue;
+        headers[k] = v;
+      }
+      const hasAuth = Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
+      if (!hasAuth && CONFIG.proxyKeyless && CONFIG.apiKey) {
+        headers.Authorization = `Bearer ${CONFIG.apiKey}`;
+      }
+
+      const started = Date.now();
+      let upstream;
+      try {
+        upstream = await fetch('https://api.deepseek.com' + req.url, {
+          method: req.method,
+          headers,
+          body: req.method === 'GET' || req.method === 'HEAD' ? undefined : raw,
+          signal: AbortSignal.timeout(600000),
+        });
+      } catch (e) {
+        const cause = (e && e.cause && (e.cause.message || e.cause.code)) || '';
+        console.error('proxy upstream:', e.message, cause);
+        send(502, { error: { message: 'proxy upstream failed: ' + e.message + (cause ? ` (${cause})` : ''), type: 'proxy_error' } });
+        return;
+      }
+
+      const ctype = upstream.headers.get('content-type') || '';
+      const isStream = /text\/event-stream/i.test(ctype);
+
+      if (!isStream) {
+        const text = await upstream.text();
+        let model = (payload && payload.model) || '';
+        try {
+          const j = JSON.parse(text);
+          model = j.model || model;
+          const u = extractUsage(j);
+          if (u) appendUsage({ t: started, model, hit: u.hit, miss: u.miss, out: u.out, status: upstream.status, ms: Date.now() - started });
+        } catch {}
+        res.writeHead(upstream.status, {
+          'Content-Type': ctype || 'application/json',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(text);
+        return;
+      }
+
+      // SSE：边转发边扫 usage
+      res.writeHead(upstream.status, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      });
+      let tail = '';
+      let model = (payload && payload.model) || '';
+      let recorded = false;
+      try {
+        for await (const chunk of upstream.body) {
+          res.write(chunk);
+          const s = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+          tail = (tail + s).slice(-8192);
+          if (!recorded) {
+            const lines = tail.split('\n');
+            for (let i = lines.length - 1; i >= 0; i--) {
+              const ln = lines[i].trim();
+              if (!ln.startsWith('data:')) continue;
+              const body = ln.slice(5).trim();
+              if (body === '[DONE]' || !body.startsWith('{')) continue;
+              try {
+                const j = JSON.parse(body);
+                if (j.model) model = j.model;
+                const u = extractUsage(j);
+                if (u) {
+                  appendUsage({ t: started, model, hit: u.hit, miss: u.miss, out: u.out, status: upstream.status, ms: Date.now() - started });
+                  recorded = true;
+                  break;
+                }
+              } catch {}
+            }
+          }
+        }
+      } catch (e) {
+        console.error('proxy stream:', e.message);
+      }
+      res.end();
+    });
+  });
+  proxyServer.on('error', (e) => console.error('proxy server:', e.message));
+  proxyServer.listen(port, '127.0.0.1');
+}
+
+/* ------------------------------------------------------------------ *
+ * 手动上报口
  * ------------------------------------------------------------------ */
 let usageServer = null;
 function startUsageServer() {
@@ -295,19 +706,17 @@ function startUsageServer() {
       let rec; try { rec = JSON.parse(body || '{}'); } catch { send(400, { ok: false, error: 'BAD_JSON' }); return; }
       const u = rec.usage && typeof rec.usage === 'object' ? rec.usage : rec;
       const pick = (names) => { for (const n of names) if (u[n] != null) return Number(u[n]) || 0; return 0; };
-      const line = {
+      const inTok = pick(['in', 'input', 'prompt_tokens', 'promptTokens']);
+      const outTok = pick(['out', 'output', 'completion_tokens', 'completionTokens']);
+      const hitTok = pick(['hit', 'cache', 'cached', 'cache_hit', 'prompt_cache_hit_tokens']);
+      const line = appendUsage({
         t: Number(rec.t) || Date.now(),
-        in: pick(['in', 'input', 'prompt_tokens', 'promptTokens']),
-        out: pick(['out', 'output', 'completion_tokens', 'completionTokens']),
-        cache: pick(['cache', 'cached', 'cache_hit', 'prompt_cache_hit_tokens']),
         model: String(rec.model || u.model || ''),
-      };
-      try {
-        fs.mkdirSync(path.dirname(usageFile()), { recursive: true });
-        fs.appendFileSync(usageFile(), JSON.stringify(line) + '\n', 'utf8');
-      } catch (e) { send(500, { ok: false, error: 'WRITE_FAIL' }); return; }
-      usageCache.key = '';
-      broadcast();
+        hit: hitTok,
+        miss: Math.max(0, inTok - hitTok),
+        out: outTok,
+        status: 200,
+      });
       send(200, { ok: true, logged: line });
     });
   });
@@ -490,7 +899,12 @@ function refreshTrayTooltip() {
   if (!tray) return;
   const cur = BALANCE.ok ? `${BALANCE.currency === 'CNY' ? '¥' : '$'}${BALANCE.total.toFixed(2)}` : '未同步';
   const guard = gameActive ? ` · 游戏全屏(${gameProc || 'fs'})` : '';
-  tray.setToolTip(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · 余额 ${cur}${guard}`);
+  const t = readUsageToday();
+  const money = (v) => (BALANCE.currency === 'USD' ? '$' : '¥') + Number(v || 0).toFixed(4);
+  const today = t.entries
+    ? ` · 今日 ${t.tokens} tok · 计价 ${money(t.cost)}（余额差 ${money(STATE.spend)}）`
+    : '';
+  tray.setToolTip(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur}${today}${guard}`);
 }
 
 function createTray() {
@@ -499,6 +913,7 @@ function createTray() {
     const menu = Menu.buildFromTemplate([
       { label: `余额：${BALANCE.ok ? (BALANCE.currency === 'CNY' ? '¥' : '$') + BALANCE.total.toFixed(2) : '未同步'}`, enabled: false },
       { label: `时段：${phaseText()}`, enabled: false },
+      { label: `单价：${priceText()}`, enabled: false },
       { type: 'separator' },
       { label: '立即刷新余额', click: () => poll() },
       {
@@ -547,6 +962,7 @@ function createTray() {
       { type: 'separator' },
       { label: '设置…', click: () => openSettingsWindow() },
       { label: '立即刷新余额', click: () => poll() },
+      { label: '同步官方价格', click: () => { syncPricing(true).then(() => syncHolidays(true)).then(() => { broadcast(); if (tray && tray.__rebuild) tray.__rebuild(); }); } },
       { label: '检查更新…', click: () => checkUpdates(false) },
       { label: '打开数据目录', click: () => shell.openPath(app.getPath('userData')) },
       { label: '重新加载界面', click: () => win && win.webContents.reload() },
@@ -738,9 +1154,21 @@ function openTrayMenu() {
 
 function phaseText() {
   try {
-    if (!ScheduleRef.api) return '--';
-    const p = ScheduleRef.api.phase(CONFIG.offPeak, new Date());
-    return `${p.off ? '梁文谷 · 谷时' : '梁文峰 · 峰时'} 剩 ${ScheduleRef.api.fmtCountdown(p.remainSec)}`;
+    const p = phaseNow();
+    return `${p.peak ? '梁文峰 · 峰时' : '梁文谷 · 谷时'} 剩 ${Billing.fmtCountdown(p.remainSec)}`;
+  } catch { return '--'; }
+}
+
+/** 菜单/提示里的当前官方单价 */
+function priceText() {
+  try {
+    const p = phaseNow();
+    const models = PRICING.models || {};
+    const key = Billing.resolveModelKey(models, 'deepseek-flash');
+    if (!key) return '--';
+    const pr = Billing.priceFor(PRICING, key, p.peak);
+    const cur = PRICING.currency === 'USD' ? '$' : '¥';
+    return `${cur}${pr.miss}/${pr.out} 每百万（${p.peak ? '峰' : '谷'}·${key}）`;
   } catch { return '--'; }
 }
 
@@ -766,6 +1194,9 @@ ipcMain.handle('cfg:set', (e, patch) => {
   if ('scale' in patch) CONFIG.scale = clampNum(patch.scale, 1, 6, 2);
   if ('alwaysOnTop' in patch) { CONFIG.alwaysOnTop = !!patch.alwaysOnTop; if (win) win.setAlwaysOnTop(CONFIG.alwaysOnTop, 'floating'); }
   if ('usagePort' in patch) CONFIG.usagePort = clampNum(patch.usagePort, 1024, 65535, 7788);
+  if ('proxyPort' in patch) CONFIG.proxyPort = clampNum(patch.proxyPort, 1024, 65535, 7789);
+  if ('proxyKeyless' in patch) CONFIG.proxyKeyless = !!patch.proxyKeyless;
+  if ('syncPricingHours' in patch) CONFIG.syncPricingHours = clampNum(patch.syncPricingHours, 1, 168, 12);
   if ('usageLogPath' in patch) CONFIG.usageLogPath = String(patch.usageLogPath || '');
   if ('autoLaunch' in patch) applyAutoLaunch(!!patch.autoLaunch);
   if ('checkUpdateOnStart' in patch) CONFIG.checkUpdateOnStart = !!patch.checkUpdateOnStart;
@@ -787,8 +1218,16 @@ ipcMain.handle('cfg:set', (e, patch) => {
   saveConfig();
   usageCache.key = '';
   applyScale(CONFIG.scale);          // 会发 cfg/view 并刷新托盘
+  startUsageServer();
+  startProxy();
   poll();
   return true;
+});
+ipcMain.handle('pricing:sync', async () => {
+  await syncPricing(true);
+  await syncHolidays(true);
+  broadcast();
+  return { ok: !syncState.error, error: syncState.error, pricingAt: syncState.pricingAt, holidaysAt: syncState.holidaysAt };
 });
 ipcMain.handle('app:quit', () => app.quit());
 ipcMain.handle('app:openDataDir', () => shell.openPath(app.getPath('userData')));
@@ -852,15 +1291,17 @@ if (!gotLock) {
   app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });
   app.whenReady().then(() => {
     loadConfig();
-    loadSchedule();
+    loadPricingState();
     if (DEMO) injectDemo();
     createWindow();
     createTray();
     startUsageServer();
+    startProxy();
     syncAutoLaunchFromSystem();
     startGameGuard();
     setupUpdater();
     poll();
+    syncPricing(false).then(() => syncHolidays(false)).then(() => { broadcast(); refreshTrayTooltip(); });
     if (RELOAD_ARG) win.webContents.on('did-finish-load', () => win.webContents.reload());
     // 小部件上右键 = 托盘菜单
     if (win) win.webContents.on('context-menu', () => openTrayMenu());
@@ -873,6 +1314,7 @@ if (!gotLock) {
     if (pollTimer) clearTimeout(pollTimer);
     stopGameGuard();
     if (usageServer) { try { usageServer.close(); } catch {} }
+    if (proxyServer) { try { proxyServer.close(); } catch {} }
     if (win && !win.isDestroyed()) {
       const [x, y] = win.getPosition();
       CONFIG.windowPos = { x, y };

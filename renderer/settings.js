@@ -1,6 +1,30 @@
 'use strict';
 (function () {
   const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+  function renderPrices(pricing, holidaysYears) {
+    const t = $('priceTable');
+    if (!pricing || !pricing.models || !Object.keys(pricing.models).length) {
+      t.textContent = '暂无价格数据';
+      return;
+    }
+    const cur = pricing.currency === 'USD' ? '$' : '¥';
+    const unit = pricing.currency === 'USD' ? 'USD / 1M tokens' : '元 / 百万 tokens';
+    const win = (pricing.windows || []).map(([a, b]) => `${a}:00-${b}:00`).join('、');
+    let html = '<table class="px">';
+    html += `<tr><th>模型</th><th>缓存命中</th><th>输入(未命中)</th><th>输出</th></tr>`;
+    for (const [model, row] of Object.entries(pricing.models)) {
+      html += `<tr><td rowspan="2">${esc(model)}</td>`
+        + `<td class="off">${cur}${row.off.hit}</td><td class="off">${cur}${row.off.miss}</td><td class="off">${cur}${row.off.out}</td></tr>`
+        + `<tr><td class="peak">${cur}${row.peak.hit}</td><td class="peak">${cur}${row.peak.miss}</td><td class="peak">${cur}${row.peak.out}</td></tr>`;
+    }
+    html += '</table>';
+    html += `<div class="line dim">高峰：北京时间 周一至周五（不含法定节假日）${win}；
+      其余（含周末、节假日全天）为空闲时段，价格减半。</div>`;
+    html += `<div class="line dim">单位：${unit} · 节假日表覆盖 ${holidaysYears} 年</div>`;
+    t.innerHTML = html;
+  }
 
   async function load() {
     const cfg = await window.DS.getConfig();
@@ -14,22 +38,32 @@
     $('alwaysOnTop').checked = cfg.alwaysOnTop !== false;
     $('checkUpdateOnStart').checked = cfg.checkUpdateOnStart !== false;
     $('usagePort').value = cfg.usagePort || 7788;
+    $('proxyPort').value = cfg.proxyPort || 7789;
+    $('proxyKeyless').checked = cfg.proxyKeyless !== false;
+    $('syncPricingHours').value = cfg.syncPricingHours || 12;
     $('usageLogPath').value = cfg.usageLogPath || '';
-    $('priceIn').value = (cfg.price && cfg.price.in) ?? 2;
-    $('priceOut').value = (cfg.price && cfg.price.out) ?? 8;
-    $('priceCache').value = (cfg.price && cfg.price.cacheHit) ?? 0.5;
-    $('priceFactor').value = (cfg.price && cfg.price.offPeakFactor) ?? 0.5;
-    $('offPeak').value = (cfg.offPeak || []).map((w) => `${w[0]}-${w[1]}`).join('\n');
     $('pPort').textContent = String(cfg.usagePort || 7788);
+    $('proxyUrl').textContent = `http://127.0.0.1:${cfg.proxyPort || 7789}/v1`;
     $('usageFile').textContent = pub.usageFilePath || '';
     $('dataDir').textContent = pub.dataDir || '';
     $('ver').textContent = pub.packaged ? `v${pub.version}` : `v${pub.version} · dev`;
+    await showPrices();
+  }
+
+  async function showPrices() {
+    const cfg = await window.DS.getConfig();
+    const fresh = await window.DS.boot();
+    const v = fresh && fresh.view;
+    if (!v) return;
+    renderPrices(v.pricing, v.pricing.holidaysYears || 0);
+    const src = v.pricing.source === 'official'
+      ? `· 官方页同步于 ${new Date(v.pricing.fetchedAt).toLocaleString()}`
+      : '· 内置快照（未同步到官方页）';
+    $('priceSrc').textContent = src;
+    $('syncHint').textContent = v.pricing.error ? `上次同步失败：${v.pricing.error}` : '';
   }
 
   async function save() {
-    const offPeak = $('offPeak').value.split(/\n+/).map((l) => l.trim()).filter(Boolean)
-      .map((l) => l.split(/[-~—]/).map((s) => s.trim()))
-      .filter((a) => a.length === 2);
     await window.DS.setConfig({
       apiKey: $('apiKey').value,
       refreshMs: Number($('refreshMs').value) || 1000,
@@ -40,14 +74,10 @@
       alwaysOnTop: $('alwaysOnTop').checked,
       checkUpdateOnStart: $('checkUpdateOnStart').checked,
       usagePort: Number($('usagePort').value) || 7788,
+      proxyPort: Number($('proxyPort').value) || 7789,
+      proxyKeyless: $('proxyKeyless').checked,
+      syncPricingHours: Number($('syncPricingHours').value) || 12,
       usageLogPath: $('usageLogPath').value,
-      offPeak,
-      price: {
-        in: Number($('priceIn').value),
-        out: Number($('priceOut').value),
-        cacheHit: Number($('priceCache').value),
-        offPeakFactor: Number($('priceFactor').value),
-      },
     });
     window.DS.closeSettings();
   }
@@ -60,6 +90,13 @@
     $('btnData').addEventListener('click', () => window.DS.openDataDir());
     $('btnRefresh').addEventListener('click', () => window.DS.refresh());
     $('btnUpdate').addEventListener('click', () => window.DS.checkUpdates());
+    $('btnSyncPrice').addEventListener('click', async () => {
+      $('btnSyncPrice').textContent = '同步中…';
+      const r = await window.DS.syncPricing();
+      $('btnSyncPrice').textContent = '同步官方价格';
+      await showPrices();
+      $('syncHint').textContent = r && r.ok ? '已同步官方价格与节假日' : `同步失败：${(r && r.error) || '未知'}`;
+    });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') window.DS.closeSettings();
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save();

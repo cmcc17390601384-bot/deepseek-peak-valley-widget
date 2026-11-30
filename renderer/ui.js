@@ -65,14 +65,10 @@
     return map[b.error] || String(b.error || '错误');
   }
 
-  function estimatedTokens(spend, cfg, isOff) {
-    const pr = (cfg && cfg.price) || {};
-    const inP = Number(pr.in) || 2, outP = Number(pr.out) || 8;
-    const factor = isOff ? (Number(pr.offPeakFactor) || 0.5) : 1;
-    const blended = (0.7 * inP + 0.3 * outP) * factor / 1e6;
-    if (!(blended > 0) || !(spend > 0)) return 0;
-    return spend / blended;
-  }
+  const trimNum = (n) => {
+    const v = Number(n) || 0;
+    return String(Number.isInteger(v) ? v : Number(v.toFixed(2)));
+  };
 
   const addHit = (x, y, w, h, action) => S.hit.push({ x, y, w, h, action });
 
@@ -127,10 +123,11 @@
     const { text, run, rect, dither, button, icon, scanlines, width, art } = P();
     const now = Date.now();
     const d = new Date(now);
-    const cfg = S.cfg || { refreshMs: 1000, apiPollMs: 30000, offPeak: [['00:30', '08:30']], price: {} };
+    const cfg = S.cfg || { refreshMs: 1000, apiPollMs: 30000 };
     const v = S.view;
-    const phase = window.Schedule.phase(cfg.offPeak, d);
-    const isOff = phase.off;
+    const pricing = (v && v.pricing) || { windows: window.Billing.FALLBACK_PRICING.windows, models: {} };
+    const phase = window.Billing.phase(pricing, v && v.holidays, now);
+    const isOff = !phase.peak;
     const accent = isOff ? PAL.green : PAL.red;
     const accentDark = isOff ? PAL.greenDark : PAL.redDark;
     const name = isOff ? '梁文谷' : '梁文峰';
@@ -142,11 +139,14 @@
     o.drawImage(bgCanvas, 0, 0);
     S.hit = [];
 
-    /* --- 标题栏动态：鲸鱼水花 / 状态灯 / 时钟 --- */
+    /* --- 标题栏动态：鲸鱼水花 / 状态灯 / 时钟（北京时间） --- */
     art(o, ART.WHALE, ART.PAL, 6, 4, 1, { hide: blinkOn ? null : (ty) => ty >= 1 && ty <= 3 });
     const bal0 = v && v.balance;
     if (blinkOn) rect(o, W - 63, 9, 3, 3, bal0 && bal0.ok ? PAL.green : PAL.orange);
-    run(o, `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`, W - 8, 4, PAL.yellow, 12, { align: 'right', shadow: PAL.plumDark });
+    const bt = window.Billing.bjt(now);
+    const btSec = Math.floor(bt.sec);
+    run(o, `${p2(Math.floor(btSec / 3600))}:${p2(Math.floor((btSec % 3600) / 60))}:${p2(btSec % 60)}`,
+      W - 8, 4, PAL.yellow, 12, { align: 'right', shadow: PAL.plumDark });
 
     /* --- HERO 动态 --- */
     const nameSize = 24;
@@ -155,12 +155,11 @@
     if (blinkOn) icon(o, 'tri', 11 + nameW + 5, 30, accent, 1);
     art(o, ART.WHALE, ART.PAL, 96, 20, 2, { hide: blinkOn ? null : (ty) => ty >= 1 && ty <= 3 });
 
-    const cd = window.Schedule.fmtCountdown(phase.remainSec);
-    text(o, `→ ${window.Schedule.fmtClock(phase.nextBoundarySec)} 切换`, W - 9, 20, PAL.lavender, 12, { align: 'right' });
+    const cd = window.Billing.fmtCountdown(phase.remainSec);
+    text(o, `→ ${window.Billing.fmtClock(phase.nextBoundarySec)} 切换`, W - 9, 20, PAL.lavender, 12, { align: 'right' });
     run(o, cd, W - 9, 32, PAL.white, 16, { align: 'right', shadow: accentDark });
 
-    const segLen = Math.max(1, (phase.nextBoundarySec - phase.prevBoundarySec + 86400) % 86400 || 86400);
-    const done = Math.min(1, Math.max(0, (phase.nowSec - phase.prevBoundarySec) / segLen));
+    const done = phase.segFrac;
     const barX = 10, barY = 50, barW = W - 19, barH = 4;
     rect(o, barX, barY, barW, barH, PAL.black);
     rect(o, barX + 1, barY + 1, barW - 2, barH - 2, PAL.navy);
@@ -176,23 +175,29 @@
       text(o, '-- ' + (errText(bal0) || ''), W - 9, 61, PAL.orange, 12, { align: 'right' });
     }
 
-    /* --- 今日 --- */
-    const t = (v && v.today) || { spend: 0, tokens: 0, entries: 0 };
-    const usedLog = t.entries > 0;
-    const tokens = usedLog ? t.tokens : estimatedTokens(t.spend, cfg, isOff);
-    const tokStr = (usedLog ? '' : '~') + fmtTokens(tokens);
+    /* --- 今日（全部来自官方：token=官方响应 usage，开销=官方余额差） --- */
+    const t = (v && v.today) || { spend: 0, tokens: 0, entries: 0, hit: 0, miss: 0, out: 0, peakTokens: 0, offTokens: 0 };
+    const hasData = t.entries > 0;
     const lw = width('今日 TOKEN', 12, P().CJK);
-    text(o, usedLog ? 'LOG' : 'EST', 8 + lw + 4, 79, usedLog ? PAL.green : PAL.lavender, 10);
-    run(o, tokStr, W - 9, 77, PAL.white, 14, { align: 'right' });
-
-    const lw2 = width('今日开销', 12, P().CJK);
-    if (!bal0 || !bal0.ok) {
-      if (blinkOn) text(o, 'F2 设置', 8 + lw2 + 4, 94, PAL.pink, 10);
+    if (hasData) {
+      text(o, 'LOG', 8 + lw + 4, 79, PAL.green, 10);
+      run(o, fmtTokens(t.tokens), W - 9, 77, PAL.white, 14, { align: 'right' });
     } else {
-      text(o, isOff ? '×' + ((cfg.price && cfg.price.offPeakFactor) || 0.5) : '标准价',
-        8 + lw2 + 4, 94, isOff ? PAL.green : PAL.lavender, 10);
+      text(o, '无数据', 8 + lw + 4, 79, PAL.gray, 10);
+      run(o, '--', W - 9, 77, PAL.gray, 14, { align: 'right' });
     }
-    run(o, sign + fmtMoney(t.spend, 3), W - 9, 92, PAL.yellow, 14, { align: 'right' });
+
+    // 当前生效的官方单价（元/百万：未命中/输出）
+    const pn = (v && v.pricing && v.pricing.priceNow) || null;
+    const lw2 = width('今日开销', 12, P().CJK);
+    if (pn) {
+      const unit = (v.pricing.currency === 'USD' ? '$' : '¥') + trimNum(pn.miss) + '/' + trimNum(pn.out);
+      text(o, unit, 8 + lw2 + 4, 94, isOff ? PAL.green : PAL.peach, 10);
+    } else if (!bal0 || !bal0.ok) {
+      if (blinkOn) text(o, 'F2 设置', 8 + lw2 + 4, 94, PAL.pink, 10);
+    }
+    const spendVal = hasData ? t.cost : t.spend;
+    run(o, sign + fmtMoney(spendVal, spendVal > 0 && spendVal < 0.1 ? 4 : 3), W - 9, 92, PAL.yellow, 14, { align: 'right' });
 
     /* --- 页脚动态 --- */
     const rl = cfg.refreshMs >= 1000 ? cfg.refreshMs / 1000 + 's' : cfg.refreshMs + 'ms';
@@ -208,10 +213,11 @@
     rect(o, bx + 19, 112, 2, 6, PAL.white);
     addHit(bx + 14, 109, 12, 12, 'refresh-plus');
 
+    // 中段：今日峰/谷 token 拆分（官方 usage 归集）
     const midX = bx + 28;
-    if (usedLog && (t.tokensIn || t.tokensOut)) {
-      run(o, `IN ${fmtCompact(t.tokensIn)}`, midX, 111, PAL.lavender, 10);
-      run(o, `OUT ${fmtCompact(t.tokensOut)}`, midX + 44, 111, PAL.lavender, 10);
+    if (hasData) {
+      run(o, `峰 ${fmtCompact(t.peakTokens)}`, midX, 111, PAL.peach, 10);
+      run(o, `谷 ${fmtCompact(t.offTokens)}`, midX + 46, 111, PAL.blue, 10);
     } else if (bal0 && !bal0.ok && blinkOn) {
       text(o, `PORT ${cfg.usagePort || 7788}`, midX, 111, PAL.gray, 10);
     } else if (v && v.nextPollAt) {

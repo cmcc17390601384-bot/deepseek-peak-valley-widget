@@ -48,41 +48,46 @@
         <label class="chk"><input id="autoLaunch" type="checkbox" /> 开机启动</label>
         <label class="chk"><input id="alwaysOnTop" type="checkbox" /> 总在最前</label>
         <label class="chk"><input id="checkUpdateOnStart" type="checkbox" /> 启动检查更新</label>
-        <label class="chk">用量端口<input id="usagePort" type="number" min="1024" max="65535" class="tiny" /></label>
+        <label class="chk">上报端口<input id="usagePort" type="number" min="1024" max="65535" class="tiny" /></label>
       </div>
 
-      <label class="full">谷时时段（每行 时:分-时:分，可跨午夜；其余为峰时）
-        <textarea id="offPeak" rows="2" spellcheck="false"></textarea>
-      </label>
+      <div class="box full">
+        <div class="box-title">官方计费代理 · 真实 usage</div>
+        <div class="box-body">
+          <div class="line">把客户端 <code>base_url</code> 指向 <code id="proxyUrl">http://127.0.0.1:7789/v1</code>，
+            token 与费用都取自官方响应，不再估算。</div>
+          <div class="row2 tight">
+            <label>代理端口<input id="proxyPort" type="number" min="1024" max="65535" /></label>
+            <label>价格/节假日同步 (h)<input id="syncPricingHours" type="number" min="1" max="168" /></label>
+          </div>
+          <label class="chk"><input id="proxyKeyless" type="checkbox" /> 客户端没带 Key 时自动补上（仅本地回环）</label>
+        </div>
+      </div>
 
-      <label>输入 元/百万
-        <input id="priceIn" type="number" step="0.1" min="0" />
-      </label>
-      <label>输出 元/百万
-        <input id="priceOut" type="number" step="0.1" min="0" />
-      </label>
-      <label>缓存命中 元/百万
-        <input id="priceCache" type="number" step="0.1" min="0" />
-      </label>
-      <label>谷时折扣系数
-        <input id="priceFactor" type="number" step="0.05" min="0" max="1" />
-      </label>
+      <div class="box full">
+        <div class="box-title">官方价格表 <span id="priceSrc" class="dim"></span></div>
+        <div class="box-body" id="priceTable">加载中…</div>
+      </div>
 
       <label class="full">用量日志路径（留空 = 数据目录/usage.jsonl）
         <input id="usageLogPath" type="text" spellcheck="false" placeholder="留空使用默认路径" />
       </label>
 
       <div class="hint full">
-        上报用量：<code>POST http://127.0.0.1:<span id="pPort">7788</span>/usage</code> ·
+        手动上报：<code>POST http://127.0.0.1:<span id="pPort">7788</span>/usage</code> ·
         <code>{"in":1200,"out":800}</code><br />
         日志文件：<code id="usageFile"></code><br />
-        数据目录：<code id="dataDir"></code>
+        数据目录：<code id="dataDir"></code><br />
+        价格来源：<code>api-docs.deepseek.com/zh-cn/quick_start/pricing</code> ·
+        节假日：<code>timor.tech/api/holiday</code><br />
+        <span id="syncHint"></span>
       </div>
     </div>
 
     <div class="foot">
       <button id="btnData">数据目录</button>
       <button id="btnRefresh">刷新余额</button>
+      <button id="btnSyncPrice">同步官方价格</button>
       <button id="btnUpdate">检查更新</button>
       <span class="ver" id="ver"></span>
       <span class="spacer"></span>

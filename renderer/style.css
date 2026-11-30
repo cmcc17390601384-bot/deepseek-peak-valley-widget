@@ -83,7 +83,8 @@ body.settings-body {
   color: #29ADFF;
   text-shadow: 1px 1px 0 #000;
 }
-.content label.full { grid-column: 1 / -1; }
+.content label.full,
+.content .full { grid-column: 1 / -1; }
 
 .content input,
 .content select,
@@ -133,6 +134,54 @@ body.settings-body {
 }
 
 .foot .ver { color: #83769C; padding-left: 4px; }
+
+/* ---- 分组框 / 价格表 ---- */
+.box {
+  border: 2px solid #000;
+  box-shadow: inset 1px 1px 0 #5F574F, inset -1px -1px 0 #C2C3C7;
+  background: #121a33;
+}
+.box-title {
+  padding: 3px 6px;
+  background: #24365f;
+  color: #FFEC27;
+  border-bottom: 2px solid #000;
+  letter-spacing: 1px;
+}
+.box-title .dim { color: #83769C; font-size: 11px; letter-spacing: 0; }
+.box-body { padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
+.box-body .line { color: #C2C3C7; line-height: 1.6; }
+.box-body .line.dim { color: #83769C; }
+.box-body .line code { color: #FFEC27; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.row4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.row2.tight { gap: 6px; }
+
+table.px {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  color: #FFF1E8;
+  border: 1px solid #000;
+}
+table.px th {
+  background: #24365f;
+  color: #29ADFF;
+  padding: 3px 4px;
+  border: 1px solid #000;
+  font-weight: normal;
+  text-align: right;
+}
+table.px th:first-child { text-align: left; }
+table.px td {
+  padding: 2px 4px;
+  border: 1px solid #000;
+  text-align: right;
+  background: #0B1024;
+}
+table.px td:first-child { text-align: left; color: #FFCCAA; background: #121a33; }
+table.px td.off { color: #00E436; }
+table.px td.peak { color: #FF77A8; }
 
 .hint {
   color: #83769C;
