@@ -4,7 +4,7 @@
  * 场景动画使用 assets/anim 下按 2x 下采样还原的逐帧 PNG。
  */
 (function () {
-  const W = 320, H = 178, SCENE_H = 148;
+  const W = 320, H = 190, SCENE_H = 148;   // 148 场景 + 42 图形横条
 
   const canvas = document.getElementById('screen');
   const off = document.createElement('canvas');
@@ -115,18 +115,95 @@
     }
   }
 
-  /* ---------------- 数据横条 ---------------- */
+  /* ---------------- 数据横条（图形化：余额条 / 开销环 / 峰谷时间轴） ---------------- */
   const P = () => window.Pixel;
 
+  // 18×18 的像素环：12 个刻度点
+  const RING = (() => {
+    const pts = [];
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+      pts.push([Math.round(9 + Math.cos(a) * 7.5), Math.round(9 + Math.sin(a) * 7.5)]);
+    }
+    return pts;
+  })();
+
+  function drawBalanceCell(x, y, bal, sign) {
+    const { rect, text } = P();
+    const ok = bal && bal.ok;
+    const total = ok ? Number(bal.total) || 0 : 0;
+    const col = !ok ? C.dim : total < 10 ? C.coral : total < 30 ? C.amber : C.mint;
+    text(o, '余额', x, y + 2, C.dim, 9, { family: P().CJK });
+    text(o, ok ? sign + money(total, 2) : '未连接', x, y + 11, col, 15, { family: P().CJK });
+    // 分段电量条：1 段 = ¥10，最多 10 段
+    const segs = 10, sw = 7, gap = 2, bh = 6;
+    const lit = Math.min(segs, Math.round(total / 10));
+    for (let i = 0; i < segs; i++) {
+      const bx = x + i * (sw + gap);
+      const on = i < lit;
+      rect(o, bx, y + 29, sw, bh, on ? col : '#1b3350');
+      if (on) rect(o, bx, y + 29, sw, 1, '#ffffff88');
+    }
+  }
+
+  function drawSpendCell(x, y, spend, sign) {
+    const { rect, text } = P();
+    const val = Number(spend) || 0;
+    const bucket = val % 10;
+    const p = Math.min(1, bucket / 10);
+    text(o, '今日开销', x, y + 2, C.dim, 9, { family: P().CJK });
+    // 环形进度（到下一档 ¥10）
+    const cx = x + 11, cy = y + 20;
+    for (let i = 0; i < 12; i++) {
+      const on = i < Math.round(p * 12);
+      const [dx, dy] = RING[i];
+      rect(o, cx - 9 + dx, cy - 9 + dy, 2, 2, on ? C.mint : '#24425e');
+    }
+    text(o, sign + money(val, val < 10 ? 3 : 2), x + 24, y + 11, C.mint, 14, { family: P().CJK });
+    text(o, `→${sign}${(10 - bucket).toFixed(1)}`, x + 24, y + 28, C.dim, 9, { family: P().CJK });
+  }
+
+  function drawPhaseCell(x, y, now) {
+    const { rect, text } = P();
+    const v = S.view || {};
+    const pricing = v.pricing || { windows: window.Billing.FALLBACK_PRICING.windows };
+    const windows = pricing.windows || [[9, 12], [14, 18]];
+    const phase = window.Billing.phase(pricing, v.holidays, now);
+    const peak = phase.peak;
+    const col = peak ? C.coral : C.mint;
+    text(o, '峰谷', x, y + 2, C.dim, 9, { family: P().CJK });
+    text(o, (peak ? '峰时 ' : '谷时 ') + window.Billing.fmtClock(phase.remainSec), x, y + 11, col, 13, { family: P().CJK });
+
+    // 24 小时时间轴：峰时段填色，当前时刻插标
+    const bw = 90, bh = 8, bx = x, by = y + 26;
+    const t = window.Billing.bjt(now);
+    const workday = window.Billing.isWorkday(t, v.holidays);
+    for (let i = 0; i < bw; i++) {
+      const hour = (i / bw) * 24;
+      let isPeak = false;
+      if (workday) {
+        for (const [a, b] of windows) if (hour >= a && hour < b) isPeak = true;
+      }
+      rect(o, bx + i, by, 1, bh, isPeak ? '#8a3550' : '#1b3350');
+      if (isPeak) rect(o, bx + i, by + bh - 5, 1, 5, C.coral);
+    }
+    // 当前时刻指针
+    const mx = bx + Math.min(bw - 1, Math.round((t.sec / 86400) * bw));
+    rect(o, mx, by - 3, 2, bh + 3, '#ffffff');
+    rect(o, mx, by - 4, 2, 1, col);
+    // 刻度
+    for (let hh = 0; hh <= 24; hh += 6) {
+      const tx = bx + Math.round((hh / 24) * bw);
+      rect(o, Math.min(tx, bx + bw - 1), by + bh, 1, 2, C.dim);
+    }
+
+  }
+
   function drawStrip(now) {
-    const { rect, hline, vline, text } = P();
+    const { rect, hline, vline } = P();
     const v = S.view || {};
     const t = v.today || {};
     const bal = v.balance || {};
-    const phase = window.Billing.phase(
-      (v.pricing) || { windows: window.Billing.FALLBACK_PRICING.windows, models: {} },
-      v.holidays, now);
-    const peak = phase.peak;
     const sign = bal.currency === 'USD' ? '$' : '¥';
 
     const y0 = SCENE_H;
@@ -135,45 +212,12 @@
     hline(o, 0, H - 1, W, '#1b1d37');
     vline(o, 0, y0, H - y0, '#1b1d37');
     vline(o, W - 1, y0, H - y0, '#1b1d37');
+    vline(o, 108, y0 + 4, H - y0 - 8, '#262a45');
+    vline(o, 212, y0 + 4, H - y0 - 8, '#262a45');
 
-    const cells = [
-      {
-        label: '余额',
-        value: bal.ok ? sign + money(bal.total, 2) : '未连接',
-        color: bal.ok ? C.amber : C.dim,
-      },
-      {
-        label: '今日开销',
-        value: sign + money(Number(t.spend) || 0, 4),
-        color: C.mint,
-      },
-      {
-        label: t.tokensSource === 'official' ? '官方 TOKEN' : '今日 TOKEN',
-        value: t.tokens ? compact(t.tokens) : '—',
-        color: t.tokensSource === 'official' ? C.mint : C.ice,
-      },
-      {
-        label: '峰谷',
-        value: (peak ? '峰时 ' : '谷时 ') + window.Billing.fmtClock(phase.remainSec),
-        color: peak ? C.coral : C.mint,
-        size: 13,
-        led: true,
-      },
-    ];
-
-    const cw = Math.floor(W / 4);
-    for (let i = 0; i < 4; i++) {
-      const x = i * cw;
-      const c = cells[i];
-      if (i > 0) vline(o, x, y0 + 3, H - y0 - 6, '#262a45');
-      text(o, c.label, x + 7, y0 + 3, C.dim, 10, { family: P().CJK });
-      text(o, c.value, x + 7, c.size ? y0 + 14 : y0 + 13, c.color, c.size || 15, { family: P().CJK });
-      if (c.led) {
-        const on = Math.floor(now / 500) % 2 === 0;
-        rect(o, x + cw - 10, y0 + 5, 3, 3, on ? c.color : '#3a3f63');
-        rect(o, x + cw - 10, y0 + 10, 3, 3, on ? '#3a3f63' : c.color);
-      }
-    }
+    drawBalanceCell(7, y0, bal, sign);
+    drawSpendCell(114, y0, t.spend, sign);
+    drawPhaseCell(218, y0, now);
 
     // 扫描线
     o.fillStyle = 'rgba(0,0,0,0.10)';
