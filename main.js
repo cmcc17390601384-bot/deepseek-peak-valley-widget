@@ -930,7 +930,7 @@ function refreshTitle() {
   if (!win || win.isDestroyed()) return;
   const cur = BALANCE.ok ? `${BALANCE.currency === 'CNY' ? '¥' : '$'}${BALANCE.total.toFixed(2)}` : '未同步';
   const t = readUsageToday();
-  const tail = t.entries ? ` · 今日 ${t.tokens} tok` : '';
+  const tail = t.entries ? ` · 今日 ${t.tokens} tok · 代理计价 ¥${Number(t.cost || 0).toFixed(4)}` : '';
   const guard = gameActive ? ' · 游戏全屏' : '';
   let scope = '';
   const spendTxt = `¥${Number(STATE.spend || 0).toFixed(4)}`;

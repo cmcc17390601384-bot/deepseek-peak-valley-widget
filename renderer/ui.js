@@ -212,7 +212,8 @@
     } else if (!bal0 || !bal0.ok) {
       if (blinkOn) text(o, 'F2 设置', 8 + lw2 + 4, 94, PAL.pink, 10);
     }
-    const spendVal = hasData ? t.cost : t.spend;
+    // 今日开销 = 官方余额下降量（真实扣费）；余额不可用时退回按单价计价
+    const spendVal = (bal0 && bal0.ok) ? t.spend : (hasData ? t.cost : 0);
     const marked = t.baselineKnown === false ? '*' : '';
     run(o, sign + fmtMoney(spendVal, spendVal > 0 && spendVal < 0.1 ? 4 : 3) + marked, W - 9, 92, PAL.yellow, 14, { align: 'right' });
 
