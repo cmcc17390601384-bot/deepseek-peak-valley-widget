@@ -155,7 +155,7 @@
     return b;
   }
 
-  function draw() {
+  function draw(opts = {}) {
     const { text, run, rect, dither, button, icon, scanlines, width, art } = P();
     const now = Date.now();
     const d = new Date(now);
@@ -169,6 +169,13 @@
     const name = isOff ? '梁文谷' : '梁文峰';
     const blinkOn = Math.floor(now / 500) % 2 === 0;
     const ART = window.Art;
+
+    // 峰谷切换时放一次 PHASE SHIFT
+    if (FX.lastPeak === null || FX.lastPeak === undefined) FX.lastPeak = phase.peak;
+    else if (FX.lastPeak !== phase.peak) {
+      FX.lastPeak = phase.peak;
+      fxPush('shift', { label: phase.peak ? 'PEAK ▲' : 'VALLEY ▼' });
+    }
 
     if (!bgCanvas) bgCanvas = buildBackground();
     o.clearRect(0, 0, W, H);
@@ -285,14 +292,195 @@
     scanlines(o, W, H, 0.10, 3);
 
     /* --- 上屏 --- */
+    if (opts.present !== false) present();
+  }
+
+  function present() {
     const c = canvas.getContext('2d');
     c.imageSmoothingEnabled = false;
     c.clearRect(0, 0, canvas.width, canvas.height);
     c.drawImage(off, 0, 0, canvas.width, canvas.height);
   }
 
+  /* ---------------- 16bit 赛博特效 ----------------
+   * 静止时零开销：只有特效播放期间才跑 requestAnimationFrame。
+   *   sweep    每次刷新：霓虹扫描线自上而下
+   *   coins    每消耗 ¥10：金币粒子里爆 + 金额上浮 + 边框闪光
+   *   million  每 100 万 token：画面撕裂 + 横幅 + 像素彩带
+   *   shift    峰谷切换：整屏闪光 + PHASE 横幅
+   */
+  const FX_FRAME_MS = 40;   // 25fps 足够 16bit 动画，省一半 CPU
+  const FX = {
+    queue: [], cur: null, timer: 0,
+    lastTok: null, lastSpend: null, lastSecond: -1, lastPeak: null,
+  };
+  const DUR = { sweep: 320, coins: 980, million: 1500, shift: 1100 };
+  const baseSnapshot = document.createElement('canvas');
+  baseSnapshot.width = W; baseSnapshot.height = H;
+  const snapCtx = baseSnapshot.getContext('2d');
+
+  const fxOn = () => !S.cfg || S.cfg.fx !== false;
+
+  function fxPush(type, payload) {
+    if (!fxOn()) return;
+    if (FX.queue.length > 4) return;
+    FX.queue.push({ type, payload: payload || {}, t0: 0, dur: DUR[type] || 600 });
+    fxStart();
+  }
+
+  function fxStart() {
+    if (FX.timer) return;
+    const loop = () => {
+      const now = performance.now();
+      if (!FX.cur) {
+        FX.cur = FX.queue.shift() || null;
+        if (!FX.cur) { FX.timer = 0; draw(); return; }
+        FX.cur.t0 = now;
+        if (FX.cur.type === 'sweep') {
+          snapCtx.clearRect(0, 0, W, H);
+          snapCtx.drawImage(off, 0, 0);
+        }
+      }
+      const p = (now - FX.cur.t0) / FX.cur.dur;
+      if (p >= 1) {
+        FX.cur = null;
+        if (FX.queue.length) FX.timer = setTimeout(loop, FX_FRAME_MS);
+        else { FX.timer = 0; draw(); }
+        return;
+      }
+      if (FX.cur.type === 'sweep') {
+        o.clearRect(0, 0, W, H);
+        o.drawImage(baseSnapshot, 0, 0);
+      } else {
+        draw({ present: false });
+      }
+      fxPaint(FX.cur, p);
+      present();
+      FX.timer = setTimeout(loop, FX_FRAME_MS);
+    };
+    loop();
+  }
+
+  function fxPaint(fx, p) {
+    const { rect, hline, vline, text } = P();
+    const pal = P().PAL;
+    const ease = (x) => 1 - (1 - x) * (1 - x);
+
+    if (fx.type === 'sweep') {
+      const y = 19 + Math.round(ease(p) * 102);
+      for (let x = 5; x < W - 5; x++) {
+        if ((x + y) % 2 === 0) rect(o, x, y, 1, 1, pal.neonDim);
+      }
+      for (let x = 8; x < W - 5; x += 3) rect(o, x, y, 1, 1, pal.neon);
+      rect(o, 5, y, 2, 1, pal.white);
+      rect(o, W - 7, y, 2, 1, pal.hot);
+      return;
+    }
+
+    if (fx.type === 'coins') {
+      const cx = 9, cy = 67, n = 14;
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2 + 0.35;
+        const r = 3 + 30 * ease(p);
+        const x = Math.round(cx + Math.cos(a) * r);
+        const y = Math.round(cy + Math.sin(a) * r * 0.7);
+        if (p < 0.72) rect(o, x, y, 1, 1, i % 3 === 0 ? pal.white : pal.yellow);
+        else if ((i + Math.floor(p * 24)) % 2 === 0) rect(o, x, y, 1, 1, pal.yellow);
+      }
+      // 横幅：-¥N CHARGE
+      const slide = p < 0.15 ? p / 0.15 : p > 0.85 ? 1 - (p - 0.85) / 0.15 : 1;
+      const bw = 122;
+      const bx = Math.round((W - bw) / 2 + (1 - slide) * 70);
+      rect(o, bx, 37, bw, 18, pal.ink);
+      hline(o, bx, 37, bw, pal.yellow);
+      hline(o, bx, 54, bw, pal.hot);
+      vline(o, bx, 37, 18, pal.yellow);
+      vline(o, bx + bw - 1, 37, 18, pal.hot);
+      text(o, `-¥${fx.payload.amount || 10} CHARGE`, bx + bw / 2, 40, pal.yellow, 14, { align: 'center', shadow: pal.hotDim });
+      if (p < 0.22) {
+        hline(o, 2, 1, W - 4, pal.hot);
+        hline(o, 2, H - 2, W - 4, pal.neon);
+        vline(o, 1, 2, H - 4, pal.neon);
+        vline(o, W - 2, 2, H - 4, pal.hot);
+      }
+      return;
+    }
+
+    if (fx.type === 'million') {
+      // 水平撕裂 + 色差边
+      if (p < 0.45) {
+        const bands = [22, 40, 58, 78, 96];
+        for (let i = 0; i < bands.length; i++) {
+          const y = bands[i];
+          const dx = (i % 2 ? 1 : -1) * Math.round(4 * (1 - p / 0.45));
+          o.drawImage(off, 0, y, W, 5, dx, y, W, 5);
+          hline(o, Math.max(0, dx), y, W, pal.neon);
+          hline(o, Math.max(0, dx), y + 4, W, pal.hotDim);
+        }
+      }
+      // 横幅
+      const slide = p < 0.18 ? p / 0.18 : p > 0.82 ? 1 - (p - 0.82) / 0.18 : 1;
+      const bx = W / 2 + (1 - slide) * 150;
+      rect(o, 8, 45, W - 16, 20, pal.ink);
+      hline(o, 8, 45, W - 16, pal.neon);
+      hline(o, 8, 64, W - 16, pal.hot);
+      text(o, '1M TOKENS', bx, 48, pal.white, 16, { align: 'center', shadow: pal.hot });
+      for (let x = 10; x < W - 10; x++) {
+        if ((x + Math.floor(p * 80)) % 6 < 3) rect(o, x, 62, 1, 1, pal.neonDim);
+      }
+      // 像素彩带
+      const cols = [pal.neon, pal.hot, pal.yellow, pal.green, pal.white];
+      for (let i = 0; i < 20; i++) {
+        const seed = i * 41;
+        const x = 6 + ((seed * 7) % (W - 12));
+        const y = 16 + Math.round(((p * 110 + (seed % 47)) % 78));
+        rect(o, x, y, 1, 2, cols[i % cols.length]);
+      }
+      return;
+    }
+
+    if (fx.type === 'shift') {
+      if (p < 0.22) {
+        for (let y = 3; y < H - 3; y += 3) hline(o, 2, y, W - 4, y % 6 ? pal.neonDim : pal.hotDim);
+      }
+      const slide = p < 0.2 ? p / 0.2 : p > 0.8 ? 1 - (p - 0.8) / 0.2 : 1;
+      const bx = W / 2 + (1 - slide) * 140;
+      rect(o, 10, 44, W - 20, 22, pal.ink);
+      hline(o, 10, 44, W - 20, pal.hot);
+      hline(o, 10, 65, W - 20, pal.neon);
+      vline(o, 10, 44, 22, pal.hot);
+      vline(o, W - 11, 44, 22, pal.neon);
+      text(o, fx.payload.label || 'PHASE SHIFT', bx, 47, pal.white, 18, { align: 'center', shadow: pal.hot });
+      for (let x = 12; x < W - 12; x++) {
+        if ((x + Math.floor(p * 70)) % 5 < 2) rect(o, x, 63, 1, 1, pal.neonDim);
+      }
+      return;
+    }
+  }
+
+  /** 数据变化时检查里程碑 */
+  function checkMilestones(v) {
+    const t = (v && v.today) || {};
+    const tok = Number(t.tokens) || 0;
+    const spend = Number(t.spend) || 0;
+    if (FX.lastTok === null) { FX.lastTok = tok; FX.lastSpend = spend; }
+    if (Math.floor(tok / 1e6) > Math.floor((FX.lastTok || 0) / 1e6)) fxPush('million', {});
+    if (Math.floor(spend / 10) > Math.floor((FX.lastSpend || 0) / 10)) {
+      fxPush('coins', { amount: Math.floor(spend / 10) * 10 });
+    }
+    FX.lastTok = tok;
+    FX.lastSpend = spend;
+  }
+
   function tick() {
-    if (!document.hidden) draw();
+    if (!document.hidden) {
+      const sec = Math.floor(Date.now() / 1000);
+      if (sec !== FX.lastSecond) {
+        FX.lastSecond = sec;
+        fxPush('sweep');            // 每次刷新：霓虹扫描线
+      }
+      draw();
+    }
     const ms = Math.max(120, (S.cfg && S.cfg.refreshMs) || 1000);
     // 对齐整秒：倒计时跳秒不抖，也不空转
     const wait = ms >= 1000 ? ms - (Date.now() % ms) : ms;
@@ -375,6 +563,7 @@
       S.view = v;
       S.cfg = v.cfg;
       setScale(v.cfg.scale || 2);
+      checkMilestones(v);
       if (prevMs !== S.cfg.refreshMs) restart(); else draw();
     });
     window.DS.onCfg((c) => {
@@ -385,6 +574,7 @@
     });
     window.DS.onOpenSettings(() => openSettings());
     window.DS.onRedraw(() => { draw(); });
+    window.DS.onFx && window.DS.onFx((type) => fxPush(type, { amount: 10, label: 'PEAK ▲' }));
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'F2') { e.preventDefault(); openSettings(); }

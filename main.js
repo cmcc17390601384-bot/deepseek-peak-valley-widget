@@ -37,6 +37,7 @@ const DEFAULT_CONFIG = {
   gameGuard: 'topmost',     // 全屏游戏时：off / topmost（取消置顶）/ hide（隐藏）
   gameGuardPollMs: 3000,    // 全屏检测轮询
   checkUpdateOnStart: true, // 启动后静默检查更新
+  fx: true,                 // 16bit 动画特效（刷新扫描线 / ¥10 / 1M token）
   hideHintShown: false,     // 首次收进通知区时的提示只弹一次
   offPeak: [['00:30', '08:30']],  // 谷时窗口（本地时间 HH:MM），其余为峰时
   usageLogPath: '',         // 自定义 usage.jsonl 路径，空 = 应用数据目录
@@ -100,6 +101,7 @@ function publicConfig() {
     scale: CONFIG.scale,
     alwaysOnTop: CONFIG.alwaysOnTop,
     autoLaunch: !!CONFIG.autoLaunch,
+    fx: CONFIG.fx !== false,
     gameGuard: CONFIG.gameGuard,
     offPeak: CONFIG.offPeak,
     price: CONFIG.price,
@@ -855,6 +857,12 @@ function createWindow() {
       if (process.argv.includes('--settings')) {
         setTimeout(() => openSettingsWindow(), 600);
       } else {
+        // --fx=coins|million|shift|sweep：截图时把特效定格在播放中途
+        const fxArg = process.argv.find((a) => a.startsWith('--fx='));
+        if (fxArg) {
+          const type = fxArg.split('=')[1];
+          setTimeout(() => win.webContents.send('fx', type), 900);
+        }
         setTimeout(async () => {
           try {
             const img = await win.webContents.capturePage();
@@ -862,7 +870,7 @@ function createWindow() {
             console.log('SHOT_SAVED');
           } catch (e) { console.error('shot failed', e); }
           app.quit();
-        }, 1500);
+        }, fxArg ? 1250 : 1500);
       }
     });
   }
@@ -1313,6 +1321,7 @@ ipcMain.handle('cfg:set', (e, patch) => {
   if ('usageLogPath' in patch) CONFIG.usageLogPath = String(patch.usageLogPath || '');
   if ('autoLaunch' in patch) applyAutoLaunch(!!patch.autoLaunch);
   if ('checkUpdateOnStart' in patch) CONFIG.checkUpdateOnStart = !!patch.checkUpdateOnStart;
+  if ('fx' in patch) CONFIG.fx = !!patch.fx;
   if ('gameGuard' in patch) { setGameGuard(patch.gameGuard); }
   if (Array.isArray(patch.offPeak)) {
     const ok = patch.offPeak

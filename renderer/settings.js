@@ -36,6 +36,7 @@
     $('gameGuard').value = cfg.gameGuard || 'topmost';
     $('autoLaunch').checked = !!cfg.autoLaunch;
     $('alwaysOnTop').checked = cfg.alwaysOnTop !== false;
+    $('fx').checked = cfg.fx !== false;
     $('checkUpdateOnStart').checked = cfg.checkUpdateOnStart !== false;
     $('usagePort').value = cfg.usagePort || 7788;
     $('proxyPort').value = cfg.proxyPort || 7789;
@@ -81,6 +82,7 @@
       gameGuard: $('gameGuard').value,
       autoLaunch: $('autoLaunch').checked,
       alwaysOnTop: $('alwaysOnTop').checked,
+      fx: $('fx').checked,
       checkUpdateOnStart: $('checkUpdateOnStart').checked,
       usagePort: Number($('usagePort').value) || 7788,
       proxyPort: Number($('proxyPort').value) || 7789,

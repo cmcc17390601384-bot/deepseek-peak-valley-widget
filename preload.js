@@ -19,4 +19,5 @@ contextBridge.exposeInMainWorld('DS', {
   onCfg: (cb) => ipcRenderer.on('cfg', (_e, v) => cb(v)),
   onOpenSettings: (cb) => ipcRenderer.on('open-settings', () => cb()),
   onRedraw: (cb) => ipcRenderer.on('redraw', () => cb()),
+  onFx: (cb) => ipcRenderer.on('fx', (_e, type) => cb(type)),
 });
