@@ -817,13 +817,71 @@ function windowSize(scale) {
   return { width: 320 * scale, height: 178 * scale };
 }
 
+/* ---------- 位置：固定预设 + 多屏失效回退 ---------- */
+const POS_PRESETS = [
+  ['bl', '左下'], ['bc', '下中'], ['br', '右下'],
+  ['tl', '左上'], ['tc', '上中'], ['tr', '右上'],
+];
+
+function primaryWorkArea() {
+  return screen.getPrimaryDisplay().workArea;
+}
+
+function positionFor(preset, width, height) {
+  const wa = primaryWorkArea();
+  const m = 24;
+  let x = wa.x + wa.width - width - m;
+  let y = wa.y + wa.height - height - m;
+  if (preset === 'tl') { x = wa.x + m; y = wa.y + m; }
+  else if (preset === 'tc') { x = wa.x + Math.round((wa.width - width) / 2); y = wa.y + m; }
+  else if (preset === 'tr') { x = wa.x + wa.width - width - m; y = wa.y + m; }
+  else if (preset === 'bl') { x = wa.x + m; y = wa.y + wa.height - height - m; }
+  else if (preset === 'bc') { x = wa.x + Math.round((wa.width - width) / 2); y = wa.y + wa.height - height - m; }
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+/** 位置是否还落在某个显示器上（多屏拔掉后可能悬空） */
+function isOnSomeDisplay(x, y, w, h) {
+  return screen.getAllDisplays().some((d) => {
+    const b = d.workArea;
+    return x + w > b.x && x < b.x + b.width && y + h > b.y && y < b.y + b.height;
+  });
+}
+
+function applyPosPreset(key) {
+  CONFIG.posPreset = key;
+  saveConfig();
+  if (!win || win.isDestroyed()) return;
+  const { width, height } = windowSize(CONFIG.scale);
+  const p = positionFor(key, width, height);
+  win.setPosition(p.x, p.y);
+  CONFIG.windowPos = p;
+  saveConfig();
+}
+
+/** 显示器变化 / 启动时：把窗口拉回可见区域，默认主屏 */
+function ensureVisible(force) {
+  if (!win || win.isDestroyed()) return;
+  const { width, height } = windowSize(CONFIG.scale);
+  const [x, y] = win.getPosition();
+  if (force || !isOnSomeDisplay(x, y, width, height)) {
+    const p = positionFor(CONFIG.posPreset || 'br', width, height);
+    win.setPosition(p.x, p.y);
+    CONFIG.windowPos = p;
+    saveConfig();
+  }
+}
+
 function createWindow() {
   const scale = CONFIG.scale;
   const { width, height } = windowSize(scale);
   let pos = CONFIG.windowPos;
-  if (!pos || !Number.isFinite(pos.x)) {
-    const wa = screen.getPrimaryDisplay().workAreaSize;
-    pos = { x: wa.width - width - 28, y: wa.height - height - 28 };
+  if (CONFIG.posPreset) {
+    pos = positionFor(CONFIG.posPreset, width, height);
+  } else if (!pos || !Number.isFinite(pos.x)
+    || !isOnSomeDisplay(pos.x, pos.y, width, height)) {
+    // 上次的位置不在任何显示器上（换屏 / 拔掉外接屏）→ 回到主屏右下
+    pos = positionFor('br', width, height);
   }
 
   win = new BrowserWindow({
@@ -861,6 +919,7 @@ function createWindow() {
   win.on('moved', () => {
     const [x, y] = win.getPosition();
     CONFIG.windowPos = { x, y };
+    CONFIG.posPreset = null;      // 手动拖动后不再受固定位置约束
     lastGoodPos = { x, y };
     saveConfig();
   });
@@ -1027,6 +1086,19 @@ function buildAppMenu() {
         checked: CONFIG.refreshMs === ms,
         click: () => setRefreshMs(ms),
       })),
+    },
+    {
+      label: '固定位置',
+      submenu: [
+        ...POS_PRESETS.map(([k, name]) => ({
+          label: name,
+          type: 'radio',
+          checked: CONFIG.posPreset === k,
+          click: () => applyPosPreset(k),
+        })),
+        { type: 'separator' },
+        { label: '回到主屏右下', click: () => applyPosPreset('br') },
+      ],
     },
     {
       label: '像素放大',
@@ -1497,6 +1569,11 @@ if (!gotLock) {
     // 小部件上右键 = 应用菜单（已无托盘图标）
     if (win) win.webContents.on('context-menu', () => openAppMenu());
     createTray();
+    // 显示器变化：拔掉外接屏 / 改缩放后，把窗口拉回可见区域
+    const onDisplayChange = () => setTimeout(() => ensureVisible(false), 400);
+    screen.on('display-removed', onDisplayChange);
+    screen.on('display-added', onDisplayChange);
+    screen.on('display-metrics-changed', onDisplayChange);
     // 休眠/唤醒：停/起重绘，避免后台空转
     powerMonitor.on('suspend', () => { if (win) win.webContents.send('cfg', publicConfig()); });
     powerMonitor.on('resume', () => { poll(); });

@@ -1,6 +1,6 @@
 {
   "name": "deepseek-peak-valley-widget",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "16bit 复古 DeepSeek 峰谷计费桌面小组件：峰谷倒计时、余额、今日 token 与开销",
   "author": "YG",
   "license": "MIT",

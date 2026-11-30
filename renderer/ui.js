@@ -49,19 +49,28 @@
   }
 
   /* ---------------- 缩放 ---------------- */
-  function setScale(scale) {
-    S.scale = Math.max(1, Math.min(4, scale | 0));
+  /** 画布始终铺满窗口：窗口尺寸由主进程决定，这里按实际客户区对齐，
+   *  避免 DPI 变化/拖动后出现黑边（黑边问题由「手动改大小就恢复正常」暴露出来）。 */
+  function fitToWindow() {
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(W * S.scale * dpr);
-    canvas.height = Math.round(H * S.scale * dpr);
-    canvas.style.width = W * S.scale + 'px';
-    canvas.style.height = H * S.scale + 'px';
+    const w = Math.max(W, window.innerWidth || W);
+    const h = Math.max(H, window.innerHeight || H);
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
     canvas.getContext('2d').imageSmoothingEnabled = false;
     const stage = document.getElementById('stage');
-    stage.style.width = W * S.scale + 'px';
-    stage.style.height = H * S.scale + 'px';
+    stage.style.width = w + 'px';
+    stage.style.height = h + 'px';
     const bar = document.getElementById('dragbar');
-    bar.style.height = Math.round(SCENE_H * S.scale * 0.5) + 'px';
+    bar.style.height = Math.round(h * 0.36) + 'px';
+    S.scale = Math.max(1, Math.min(8, Math.round(w / W)));
+  }
+
+  function setScale(scale) {
+    S.scale = Math.max(1, Math.min(4, scale | 0));
+    fitToWindow();
   }
 
   /* ---------------- 工具 ---------------- */
@@ -207,6 +216,52 @@
     S.animTimer = setTimeout(stepAnim, FRAME_MS);
   }
 
+  /* ---------------- 待机动画：星空闪烁 / 月亮微光 / 城市灯火 ---------------- */
+  const TWINKLES = [
+    [18, 12], [46, 26], [74, 9], [96, 30], [120, 18], [148, 8],
+    [176, 24], [204, 14], [232, 28], [258, 10], [286, 22], [306, 34],
+    [34, 40], [66, 44], [252, 40], [292, 44],
+  ];
+  const CITY_LIGHTS = [
+    [40, 120], [52, 124], [66, 118], [88, 126], [104, 122],
+    [216, 120], [232, 124], [248, 118], [268, 126], [288, 121],
+  ];
+  let idleTickNo = 0;
+  let idleTimer = 0;
+
+  function drawIdle(now) {
+    if (!imgScene.complete) return;
+    // 星星：每隔 3 帧亮起一批
+    for (let i = 0; i < TWINKLES.length; i++) {
+      const [x, y] = TWINKLES[i];
+      const on = ((i + idleTickNo) % 4) === 0;
+      o.fillStyle = on ? '#fdf3ff' : '#6a6a9a';
+      o.fillRect(x, y, 1, 1);
+    }
+    // 月亮边缘微光：两帧交替
+    const moon = [[216, 26], [224, 22], [231, 30], [219, 34]];
+    for (let i = 0; i < moon.length; i++) {
+      if ((i + idleTickNo) % 2 === 0) {
+        o.fillStyle = '#efe6ff';
+        o.fillRect(moon[i][0], moon[i][1], 1, 1);
+      }
+    }
+    // 城市灯火：错峰亮灭
+    for (let i = 0; i < CITY_LIGHTS.length; i++) {
+      const [x, y] = CITY_LIGHTS[i];
+      if (((i * 3 + idleTickNo) % 6) < 2) {
+        o.fillStyle = '#ffd68f';
+        o.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+
+  /** 待机节拍：与 1s 刷新共用同一次重绘，不额外增加帧 */
+  function idleStep() {
+    if (document.hidden || S.anim) return;
+    idleTickNo++;
+  }
+
   /* ---------------- 主绘制 ---------------- */
   function draw() {
     const now = Date.now();
@@ -216,6 +271,7 @@
       o.drawImage(S.anim.rec.frames[S.anim.i], 0, 0);
     } else if (imgScene.complete) {
       o.drawImage(imgScene, 0, 0);
+      drawIdle(now);
     } else {
       o.fillStyle = '#1b1d37';
       o.fillRect(0, 0, W, SCENE_H);
@@ -297,7 +353,7 @@
   function tick() {
     if (!document.hidden) {
       const sec = Math.floor(Date.now() / 1000);
-      if (sec !== S.lastSecond) { S.lastSecond = sec; if (!S.anim) draw(); }
+      if (sec !== S.lastSecond) { S.lastSecond = sec; idleStep(); if (!S.anim) draw(); }
     }
     S.timer = setTimeout(tick, Math.max(200, (S.cfg && S.cfg.refreshMs) || 1000));
   }
@@ -312,6 +368,7 @@
     S.view = b.view;
     S.cfg = b.view.cfg;
     setScale(S.cfg.scale || 2);
+    fitToWindow();
     checkTriggers(S.view, null);
     draw();
     tick();
@@ -340,5 +397,5 @@
   }
 
   window.addEventListener('DOMContentLoaded', boot);
-  window.addEventListener('resize', () => setScale(S.scale));
+  window.addEventListener('resize', () => { fitToWindow(); draw(); });
 })();
