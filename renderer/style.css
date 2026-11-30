@@ -37,7 +37,7 @@ html, body {
 
 /* ---------------- 设置窗口 ---------------- */
 body.settings-body {
-  background: #0B1024;
+  background: #07030F;
   overflow: hidden;
 }
 
@@ -45,11 +45,11 @@ body.settings-body {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  background: #1D2B53;
+  background: #120A28;
   border: 2px solid #000;
   box-shadow:
-    inset 2px 2px 0 #C2C3C7,
-    inset -2px -2px 0 #5F574F;
+    inset 2px 2px 0 #E9F7FF,
+    inset -2px -2px 0 #3A1D6E;
   font-size: 12px;
 }
 
@@ -58,12 +58,12 @@ body.settings-body {
   align-items: center;
   gap: 8px;
   padding: 5px 6px;
-  background: repeating-linear-gradient(90deg, #7E2553 0 2px, #6b1e47 2px 4px);
+  background: repeating-linear-gradient(90deg, #2A0B46 0 2px, #4A1058 2px 4px);
   border-bottom: 2px solid #000;
   -webkit-app-region: drag;
 }
-#titlebar .dots { color: #FFEC27; letter-spacing: -1px; }
-#titlebar .t { flex: 1; letter-spacing: 1px; text-shadow: 1px 1px 0 #4E1234; }
+#titlebar .dots { color: #00F0FF; letter-spacing: -1px; }
+#titlebar .t { flex: 1; letter-spacing: 1px; text-shadow: 1px 1px 0 #140320; }
 
 .content {
   flex: 1;
@@ -73,14 +73,14 @@ body.settings-body {
   grid-template-columns: 1fr 1fr;
   gap: 8px 10px;
   align-content: start;
-  background: #0B1024;
+  background: #07030F;
 }
 
 .content label {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  color: #29ADFF;
+  color: #00F0FF;
   text-shadow: 1px 1px 0 #000;
 }
 .content label.full,
@@ -92,9 +92,9 @@ body.settings-body {
   font-family: "SimSun", monospace;
   font-size: 12px;
   color: #FFF1E8;
-  background: #1D2B53;
+  background: #120A28;
   border: 2px solid #000;
-  box-shadow: inset 2px 2px 0 #5F574F, inset -1px -1px 0 #C2C3C7;
+  box-shadow: inset 2px 2px 0 #3A1D6E, inset -1px -1px 0 #E9F7FF;
   padding: 4px 5px;
   outline: none;
   border-radius: 0;
@@ -102,57 +102,57 @@ body.settings-body {
   resize: none;
 }
 .content input:focus,
-.content textarea:focus { background: #24365f; color: #FFEC27; }
+.content textarea:focus { background: #1A0B3A; color: #00F0FF; }
 
 .chkrow {
   display: flex;
   gap: 14px;
   align-items: center;
   padding: 4px 0;
-  border-top: 1px dashed #5F574F;
-  border-bottom: 1px dashed #5F574F;
+  border-top: 1px dashed #3A1D6E;
+  border-bottom: 1px dashed #3A1D6E;
 }
 .content label.chk {
   flex-direction: row;
   align-items: center;
   gap: 5px;
-  color: #C2C3C7;
+  color: #E9F7FF;
   white-space: nowrap;
 }
 .content label.chk input[type="checkbox"] {
   width: 14px;
   height: 14px;
   margin: 0;
-  accent-color: #008751;
+  accent-color: #0E7A44;
   box-shadow: none;
   border: 2px solid #000;
-  background: #1D2B53;
+  background: #120A28;
 }
 .content label.chk input.tiny {
   width: 62px;
   padding: 1px 3px;
 }
 
-.foot .ver { color: #83769C; padding-left: 4px; }
+.foot .ver { color: #7C5CFF; padding-left: 4px; }
 
 /* ---- 分组框 / 价格表 ---- */
 .box {
   border: 2px solid #000;
-  box-shadow: inset 1px 1px 0 #5F574F, inset -1px -1px 0 #C2C3C7;
-  background: #121a33;
+  box-shadow: inset 1px 1px 0 #3A1D6E, inset -1px -1px 0 #E9F7FF;
+  background: #0F0722;
 }
 .box-title {
   padding: 3px 6px;
-  background: #24365f;
-  color: #FFEC27;
+  background: #1A0B3A;
+  color: #00F0FF;
   border-bottom: 2px solid #000;
   letter-spacing: 1px;
 }
-.box-title .dim { color: #83769C; font-size: 11px; letter-spacing: 0; }
+.box-title .dim { color: #7C5CFF; font-size: 11px; letter-spacing: 0; }
 .box-body { padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
-.box-body .line { color: #C2C3C7; line-height: 1.6; }
-.box-body .line.dim { color: #83769C; }
-.box-body .line code { color: #FFEC27; }
+.box-body .line { color: #E9F7FF; line-height: 1.6; }
+.box-body .line.dim { color: #7C5CFF; }
+.box-body .line code { color: #00F0FF; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .row4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .row2.tight { gap: 6px; }
@@ -165,8 +165,8 @@ table.px {
   border: 1px solid #000;
 }
 table.px th {
-  background: #24365f;
-  color: #29ADFF;
+  background: #1A0B3A;
+  color: #00F0FF;
   padding: 3px 4px;
   border: 1px solid #000;
   font-weight: normal;
@@ -177,29 +177,29 @@ table.px td {
   padding: 2px 4px;
   border: 1px solid #000;
   text-align: right;
-  background: #0B1024;
+  background: #07030F;
 }
-table.px td:first-child { text-align: left; color: #FFCCAA; background: #121a33; }
-table.px td.off { color: #00E436; }
+table.px td:first-child { text-align: left; color: #E9F7FF; background: #0F0722; }
+table.px td.off { color: #39FF14; }
 table.px td.peak { color: #FF77A8; }
 
 .hint {
-  color: #83769C;
+  color: #7C5CFF;
   line-height: 1.6;
-  border-top: 1px dashed #5F574F;
+  border-top: 1px dashed #3A1D6E;
   padding-top: 6px;
   word-break: break-all;
 }
-.hint code { color: #FFEC27; }
+.hint code { color: #00F0FF; }
 
 .foot {
   display: flex;
   gap: 6px;
   align-items: center;
   padding: 8px 12px;
-  background: #1D2B53;
+  background: #120A28;
   border-top: 2px solid #000;
-  box-shadow: inset 0 1px 0 #C2C3C7;
+  box-shadow: inset 0 1px 0 #E9F7FF;
 }
 .foot .spacer { flex: 1; }
 
@@ -207,21 +207,21 @@ button {
   font-family: "SimSun", monospace;
   font-size: 12px;
   color: #FFF1E8;
-  background: #7E2553;
+  background: #2A0B46;
   border: 2px solid #000;
-  box-shadow: inset 2px 2px 0 #C2C3C7, inset -2px -2px 0 #4E1234;
+  box-shadow: inset 2px 2px 0 #E9F7FF, inset -2px -2px 0 #140320;
   padding: 4px 10px;
   cursor: pointer;
   border-radius: 0;
-  text-shadow: 1px 1px 0 #4E1234;
+  text-shadow: 1px 1px 0 #140320;
 }
 button:active {
-  box-shadow: inset -2px -2px 0 #C2C3C7, inset 2px 2px 0 #4E1234;
+  box-shadow: inset -2px -2px 0 #E9F7FF, inset 2px 2px 0 #140320;
   transform: translate(1px, 1px);
 }
-button.primary { background: #008751; text-shadow: 1px 1px 0 #004d2e; }
-button.x { padding: 0 6px; background: #FF004D; text-shadow: none; -webkit-app-region: no-drag; }
+button.primary { background: #0E7A44; text-shadow: 1px 1px 0 #004d2e; }
+button.x { padding: 0 6px; background: #FF2E88; text-shadow: none; -webkit-app-region: no-drag; }
 
 ::-webkit-scrollbar { width: 10px; }
 ::-webkit-scrollbar-track { background: #000; }
-::-webkit-scrollbar-thumb { background: #7E2553; border: 1px solid #C2C3C7; }
+::-webkit-scrollbar-thumb { background: #2A0B46; border: 1px solid #E9F7FF; }

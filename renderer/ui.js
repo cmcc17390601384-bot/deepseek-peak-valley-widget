@@ -85,22 +85,38 @@
     const g = b.getContext('2d');
     g.imageSmoothingEnabled = false;
 
-    /* 外壳 */
-    rect(g, 0, 0, W, H, PAL.black);
-    rect(g, 1, 1, W - 2, H - 2, PAL.silver);
-    rect(g, 2, 2, W - 4, H - 4, PAL.navy);
-    hline(g, 2, H - 3, W - 4, PAL.gray);
-    vline(g, W - 3, 2, H - 4, PAL.gray);
-    hline(g, 2, 2, W - 4, PAL.white);
-    vline(g, 2, 2, H - 4, PAL.white);
+    /* 底 + 霓虹渐隐边缘 */
+    rect(g, 0, 0, W, H, PAL.ink);
+    rect(g, 1, 1, W - 2, H - 2, '#0A0620');
+    // 底部辉光（抖动递进，模拟霓虹衰减）
+    dither(g, 2, H - 6, W - 4, 1, '#2A0B46', '#0A0620');
+    dither(g, 2, H - 5, W - 4, 1, '#4A1058', PAL.hotDim);
+    dither(g, 2, H - 4, W - 4, 1, PAL.hotDim, '#2A0B46');
+    // 顶部扫描刻度
+    for (let x = 8; x < W - 8; x += 6) rect(g, x, 0, 1, 1, PAL.neonDim);
 
-    /* 标题栏底 3..17 */
-    dither(g, 3, 3, W - 6, 14, PAL.plum, PAL.plumDark);
-    hline(g, 3, 17, W - 6, PAL.black);
-    vline(g, 3, 3, 14, PAL.pink);
-    text(g, 'DEEPSEEK', 26, 4, PAL.white, 12, { shadow: PAL.plumDark });
-    text(g, '峰谷终端', 92, 4, PAL.peach, 12, { shadow: PAL.plumDark });
-    // 关闭按钮（收进任务栏）
+    /* 双色霓虹边框：上左青、下右品红 */
+    hline(g, 1, 1, W - 2, PAL.neon);
+    vline(g, 1, 1, H - 2, PAL.neon);
+    hline(g, 1, H - 2, W - 2, PAL.hot);
+    vline(g, W - 2, 1, H - 2, PAL.hot);
+    rect(g, 0, 0, W, 1, PAL.ink);
+    rect(g, 0, H - 1, W, 1, PAL.ink);
+    rect(g, 0, 0, 1, H, PAL.ink);
+    rect(g, W - 1, 0, 1, H, PAL.ink);
+    // 四角缺口装饰
+    rect(g, 2, 2, 2, 1, PAL.neon); rect(g, 2, 2, 1, 2, PAL.neon);
+    rect(g, W - 4, 2, 2, 1, PAL.hot); rect(g, W - 3, 2, 1, 2, PAL.hot);
+    rect(g, 2, H - 3, 2, 1, PAL.neon); rect(g, 2, H - 4, 1, 2, PAL.neon);
+    rect(g, W - 4, H - 3, 2, 1, PAL.hot); rect(g, W - 3, H - 4, 1, 2, PAL.hot);
+
+    /* 标题栏 3..17 */
+    dither(g, 3, 3, W - 6, 14, '#1A0730', PAL.hotDim);
+    hline(g, 3, 17, W - 6, PAL.neon);
+    vline(g, 3, 3, 14, PAL.hot);
+    text(g, 'DEEPSEEK', 26, 4, PAL.neon, 12, { shadow: '#062A3A' });
+    text(g, '峰谷终端', 92, 4, PAL.hot, 12, { shadow: '#2A0418' });
+    // 关闭按钮（收进通知区）
     button(g, W - 22, 4, 14, 12, '');
     for (let i = 0; i < 5; i++) {
       rect(g, W - 20 + i, 8 + i, 1, 1, PAL.white);
@@ -108,22 +124,34 @@
     }
 
     /* HERO 面板 */
-    inset(g, 4, 18, W - 8, 39, { fill: PAL.deep });
+    inset(g, 4, 18, W - 8, 39, { fill: '#120A28', dark: PAL.neon, light: PAL.hot });
+    // 四角括号
+    const brk = (x, y, dx, dy) => {
+      rect(g, x, y, 4, 1, PAL.neon); rect(g, x, y, 1, 4, PAL.neon);
+      rect(g, x + dx * 4, y, 1, 4, PAL.hot);
+    };
+    rect(g, 6, 20, 4, 1, PAL.neonDim); rect(g, 6, 20, 1, 4, PAL.neonDim);
+    rect(g, W - 10, 20, 4, 1, PAL.hotDim); rect(g, W - 7, 20, 1, 4, PAL.hotDim);
+    rect(g, 6, 54, 4, 1, PAL.neonDim); rect(g, 6, 51, 1, 4, PAL.neonDim);
+    rect(g, W - 10, 54, 4, 1, PAL.hotDim); rect(g, W - 7, 51, 1, 4, PAL.hotDim);
 
     /* 分割线 */
-    dither(g, 6, 58, W - 12, 1, PAL.gray, PAL.black);
-    dither(g, 6, 108, W - 12, 1, PAL.gray, PAL.black);
+    dither(g, 6, 58, W - 12, 1, PAL.violet, PAL.ink);
+    dither(g, 6, 108, W - 12, 1, PAL.hotDim, PAL.ink);
 
     /* 固定标签 */
     icon(g, 'coin', 6, 64, PAL.yellow, 1);
-    text(g, '余额', 17, 61, PAL.blue, 12);
-    text(g, '今日 TOKEN', 8, 78, PAL.blue, 12);
-    text(g, '今日开销', 8, 93, PAL.blue, 12);
-    text(g, '刷新', 6, 110, PAL.lavender, 12);
+    text(g, '余额', 17, 61, PAL.hot, 12);
+    text(g, '今日 TOKEN', 8, 78, PAL.hot, 12);
+    text(g, '今日开销', 8, 93, PAL.hot, 12);
+    text(g, '刷新', 6, 110, PAL.violet, 12);
 
     /* 设置按钮（位置固定） */
     button(g, W - 22, 109, 14, 12, '');
-    icon(g, 'gear', W - 20, 110, PAL.white, 2);
+    icon(g, 'gear', W - 20, 110, PAL.neon, 2);
+
+    /* 底纹装饰：右下斜杠 */
+    for (let i = 0; i < 6; i++) rect(g, 4 + i, 121 - i, 1, 1, PAL.violet);
     return b;
   }
 
@@ -167,13 +195,17 @@
     /* --- HERO 动态 --- */
     const nameSize = 24;
     const nameW = width(name, nameSize, P().HEAVY);
+    // 霓虹描边：先画一圈暗色再叠主色，像素级发光
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      text(o, name, 11 + dx, 20 + dy, accentDark, nameSize, { family: P().HEAVY });
+    }
     text(o, name, 11, 20, accent, nameSize, { family: P().HEAVY });
     if (blinkOn) icon(o, 'tri', 11 + nameW + 5, 30, accent, 1);
     art(o, ART.WHALE, ART.PAL, 96, 20, 2, { hide: blinkOn ? null : (ty) => ty >= 1 && ty <= 3 });
 
     const cd = window.Billing.fmtCountdown(phase.remainSec);
-    text(o, `→ ${window.Billing.fmtClock(phase.nextBoundarySec)} 切换`, W - 9, 20, PAL.lavender, 12, { align: 'right' });
-    run(o, cd, W - 9, 32, PAL.white, 16, { align: 'right', shadow: accentDark });
+    text(o, `→ ${window.Billing.fmtClock(phase.nextBoundarySec)} 切换`, W - 9, 20, PAL.violet, 12, { align: 'right' });
+    run(o, cd, W - 9, 32, PAL.neon, 16, { align: 'right', shadow: PAL.hotDim });
 
     const done = phase.segFrac;
     const barX = 10, barY = 50, barW = W - 19, barH = 4;
@@ -186,7 +218,7 @@
     /* --- 余额 --- */
     const sign = moneySign(bal0 && bal0.currency);
     if (bal0 && bal0.ok) {
-      run(o, sign + fmtMoney(bal0.total, 2), W - 9, 58, PAL.white, 18, { align: 'right', shadow: PAL.gray });
+      run(o, sign + fmtMoney(bal0.total, 2), W - 9, 58, PAL.white, 18, { align: 'right', shadow: PAL.neonDim });
     } else {
       text(o, '-- ' + (errText(bal0) || ''), W - 9, 61, PAL.orange, 12, { align: 'right' });
     }
@@ -196,11 +228,11 @@
     const hasData = t.entries > 0;
     const lw = width('今日 TOKEN', 12, P().CJK);
     if (hasData) {
-      text(o, 'LOG', 8 + lw + 4, 79, PAL.green, 10);
-      run(o, fmtTokens(t.tokens), W - 9, 77, PAL.white, 14, { align: 'right' });
+      text(o, '代理', 8 + lw + 4, 79, PAL.acid, 10);
+      run(o, fmtTokens(t.tokens), W - 9, 77, PAL.neon, 14, { align: 'right' });
     } else {
-      text(o, '无数据', 8 + lw + 4, 79, PAL.gray, 10);
-      run(o, '--', W - 9, 77, PAL.gray, 14, { align: 'right' });
+      text(o, '未接入', 8 + lw + 4, 79, PAL.line, 10);
+      run(o, '--', W - 9, 77, PAL.line, 14, { align: 'right' });
     }
 
     // 当前生效的官方单价（元/百万：未命中/输出）
@@ -352,6 +384,7 @@
       restart();
     });
     window.DS.onOpenSettings(() => openSettings());
+    window.DS.onRedraw(() => { draw(); });
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'F2') { e.preventDefault(); openSettings(); }

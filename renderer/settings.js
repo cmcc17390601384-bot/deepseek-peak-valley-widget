@@ -61,6 +61,15 @@
       : '· 内置快照（未同步到官方页）';
     $('priceSrc').textContent = src;
     $('syncHint').textContent = v.pricing.error ? `上次同步失败：${v.pricing.error}` : '';
+
+    const t = v.today || {};
+    const pctRaw = (t.coverage || 0) * 100;
+    const pct = pctRaw > 0 && pctRaw < 1 ? pctRaw.toFixed(2) : String(Math.round(pctRaw));
+    const implied = Math.round(t.impliedTokens || 0).toLocaleString('en-US');
+    $('coverLine').innerHTML = t.entries
+      ? `今日已统计 <code>${Number(t.tokens || 0).toLocaleString('en-US')}</code> tok，代理覆盖约 <code>${pct}%</code>`
+        + `（按余额消耗推算全天约 <code>${implied}</code> tok）。未经过代理的调用不会出现在这里。`
+      : `今日暂无代理记录：请把客户端 base_url 指向上面的地址，或使用 <code>POST /usage</code> 手动上报。`;
   }
 
   async function save() {

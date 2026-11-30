@@ -19,6 +19,9 @@ const SHOT = process.argv.includes('--shot');
 const DEMO = process.argv.includes('--demo');
 // 透明小组件用软件合成更省 CPU（GPU 进程对 448×256 纯属浪费），可用 DS_GPU=1 强制开启
 const USE_GPU = process.env.DS_GPU === '1';
+// 防止窗口被其他窗口遮挡时渲染进程被降级/暂停，导致画布区域短暂空白
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
 if (!USE_GPU) app.disableHardwareAcceleration();
 
 /* ------------------------------------------------------------------ *
@@ -459,6 +462,23 @@ function buildView() {
     if (n > best) { best = n; topModel = Billing.resolveModelKey(models, m) || m; }
   }
   const priceNow = topModel ? Billing.priceFor(PRICING, topModel, ph.peak) : null;
+  // 用代理观测到的 hit/miss/out 比例，把余额消耗折算成 token，估算代理覆盖率
+  let impliedTokens = 0, coverage = 0;
+  if (priceNow) {
+    const total = u.tokens || 0;
+    const mix = total > 0
+      ? { hit: u.hit / total, miss: u.miss / total, out: u.out / total }
+      : { hit: 0, miss: 0.5, out: 0.5 };
+    const perTok = (mix.hit * priceNow.hit + mix.miss * priceNow.miss + mix.out * priceNow.out) / 1e6;
+    const spend = Number(STATE.spend) || 0;
+    if (perTok > 0 && spend > 0) {
+      impliedTokens = spend / perTok;
+      coverage = Math.max(0, Math.min(1, total / impliedTokens));
+    } else if (total > 0) {
+      coverage = 1;
+    }
+  }
+  lastCoverage = coverage;
   return {
     now: Date.now(),
     cfg: publicConfig(),
@@ -490,6 +510,8 @@ function buildView() {
       offTokens: u.offTokens,
       peakCost: u.peakCost,
       offCost: u.offCost,
+      impliedTokens,
+      coverage,
       models: u.models || {},
     },
     proxy: { port: CONFIG.proxyPort, url: `http://127.0.0.1:${CONFIG.proxyPort}/v1` },
@@ -501,6 +523,7 @@ function buildView() {
 }
 
 let lastViewSig = '';
+let lastCoverage = 0;   // 代理覆盖率，由 buildView 计算
 function broadcast() {
   if (!win || win.isDestroyed()) return;
   const v = buildView();
@@ -782,8 +805,9 @@ function createWindow() {
     width, height, x: pos.x, y: pos.y,
     useContentSize: true,
     frame: false,
-    transparent: process.env.DS_OPAQUE !== '1' ? true : false,
-    backgroundColor: process.env.DS_OPAQUE === '1' ? '#000000' : '#00000000',
+    // 画布铺满整个矩形，不需要 alpha 层；不透明窗口在前后景切换时不会闪
+    transparent: process.env.DS_OPAQUE === '0',
+    backgroundColor: '#0A0620',
     hasShadow: false,
     resizable: true,
     maximizable: false,
@@ -801,6 +825,14 @@ function createWindow() {
   });
   if (CONFIG.alwaysOnTop) win.setAlwaysOnTop(true, 'floating');
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // 前后景切换 / 从通知区唤回时强制重绘一帧，避免出现空白
+  const nudge = () => {
+    if (win && !win.isDestroyed()) win.webContents.send('redraw');
+  };
+  win.on('focus', nudge);
+  win.on('blur', nudge);
+  win.on('show', nudge);
+  win.on('restore', nudge);
   win.on('moved', () => {
     const [x, y] = win.getPosition();
     CONFIG.windowPos = { x, y };
@@ -940,13 +972,10 @@ function refreshTitle() {
   if (!win || win.isDestroyed()) return;
   const cur = BALANCE.ok ? `${BALANCE.currency === 'CNY' ? '¥' : '$'}${BALANCE.total.toFixed(2)}` : '未同步';
   const t = readUsageToday();
-  const tail = t.entries ? ` · 今日 ${t.tokens} tok · 代理计价 ¥${Number(t.cost || 0).toFixed(4)}` : '';
+  const tail = t.entries ? ` · 今日 ${t.tokens} tok` : '';
   const guard = gameActive ? ' · 游戏全屏' : '';
-  let scope = '';
-  const spendTxt = `¥${Number(STATE.spend || 0).toFixed(4)}`;
-  if (STATE.baselineKnown) scope = ` · 今日开销 ${spendTxt}`;
-  else scope = ` · 今日开销（部分）${spendTxt}`;
-  win.setTitle(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur}${scope}${tail}${guard}`);
+  const spent = `¥${Number(STATE.spend || 0).toFixed(4)}${STATE.baselineKnown ? '' : '(部分)'}`;
+  win.setTitle(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur} · 今日开销 ${spent}${tail} · 代理覆盖 ${Math.round(lastCoverage * 100)}%`);
   refreshTrayTip();
 }
 
@@ -1413,7 +1442,7 @@ if (!gotLock) {
 function injectDemo() {
   BALANCE = { ok: true, error: '', currency: 'CNY', total: 321.47, granted: 0, toppedUp: 321.47, at: Date.now() };
   STATE = { day: dayKey(), spend: 4.286, lastBalance: 321.47, lastAt: Date.now(), baselineKnown: true, baselineAt: Billing.dayRange(Date.now())[0], currency: 'CNY' };
-  if (process.argv.includes('--valley')) CONFIG.offPeak = [['00:00', '23:59']];
+  if (process.argv.includes('--valley')) PRICING.windows = [[0, 1]];   // 演示：把头一小时设成高峰，其余全为谷时
   lastPollAt = Date.now() - 4200;
   nextPollAt = lastPollAt + CONFIG.apiPollMs;
   const demoFile = path.join(app.getPath('userData'), 'usage-demo.jsonl');
