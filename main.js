@@ -3,7 +3,7 @@
  * DeepSeek 峰谷计费 · 16bit 桌面小组件
  * 主进程：无边框置顶窗口 / 配置持久化 / 余额拉取 / 今日开销与 token 统计 / 本地用量上报口 / 托盘
  */
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell, dialog, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, shell, dialog, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -34,6 +34,7 @@ const DEFAULT_CONFIG = {
   gameGuard: 'topmost',     // 全屏游戏时：off / topmost（取消置顶）/ hide（隐藏）
   gameGuardPollMs: 3000,    // 全屏检测轮询
   checkUpdateOnStart: true, // 启动后静默检查更新
+  hideHintShown: false,     // 首次收进通知区时的提示只弹一次
   offPeak: [['00:30', '08:30']],  // 谷时窗口（本地时间 HH:MM），其余为峰时
   usageLogPath: '',         // 自定义 usage.jsonl 路径，空 = 应用数据目录
   usagePort: 7788,          // 手动上报口 http://127.0.0.1:7788/usage
@@ -760,6 +761,8 @@ function startUsageServer() {
  * 窗口
  * ------------------------------------------------------------------ */
 let win = null;
+let tray = null;
+let quitting = false;
 let lastGoodPos = null;
 
 function windowSize(scale) {
@@ -785,7 +788,7 @@ function createWindow() {
     resizable: true,
     maximizable: false,
     fullscreenable: false,
-    skipTaskbar: false,
+    skipTaskbar: true,          // 不在任务栏主区域出现按钮，只留通知区图标
     alwaysOnTop: !!CONFIG.alwaysOnTop,
     title: '梁文峰/谷 · 峰谷终端',
     icon: appIcon(64),
@@ -807,6 +810,13 @@ function createWindow() {
   // 拖边角缩放 → 吸附到整数倍
   win.on('resize', () => { if (!internalResize) scheduleSnap(); });
   win.on('closed', () => { win = null; });
+  // 关闭按钮 / Alt+F4 → 收进通知区（托盘图标双击恢复），退出走菜单
+  win.on('close', (e) => {
+    if (!quitting) {
+      e.preventDefault();
+      win.hide();
+    }
+  });
 
   if (SHOT) {
     win.webContents.on('did-finish-load', () => {
@@ -937,16 +947,17 @@ function refreshTitle() {
   if (STATE.baselineKnown) scope = ` · 今日开销 ${spendTxt}`;
   else scope = ` · 今日开销（部分）${spendTxt}`;
   win.setTitle(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur}${scope}${tail}${guard}`);
+  refreshTrayTip();
 }
 
-/** 右键菜单：小部件上右键弹出（不再有托盘） */
+/** 右键菜单：既可从通知区图标弹出，也可在小部件上右键弹出 */
 function buildAppMenu() {
   return Menu.buildFromTemplate([
     { label: `余额：${BALANCE.ok ? (BALANCE.currency === 'CNY' ? '¥' : '$') + BALANCE.total.toFixed(2) : '未同步'}`, enabled: false },
     { label: `时段：${phaseText()}`, enabled: false },
     { label: `单价：${priceText()}`, enabled: false },
     { type: 'separator' },
-    { label: '最小化到任务栏', click: () => minimizeWidget() },
+    { label: '隐藏窗口（托盘图标双击恢复）', click: () => hideWidget() },
     { label: '立即刷新余额', click: () => poll() },
     {
       label: '界面刷新率',
@@ -1003,16 +1014,60 @@ function buildAppMenu() {
   ]);
 }
 
-function openAppMenu() {
+/** 关闭按钮：收进通知区（双击托盘图标恢复） */
+function hideWidget() {
   if (!win || win.isDestroyed()) return;
-  buildAppMenu().popup({ window: win });
+  win.hide();
+  // 首次收起时提示一次去哪里找回
+  if (tray && !CONFIG.hideHintShown) {
+    CONFIG.hideHintShown = true;
+    saveConfig();
+    try {
+      tray.displayBalloon({
+        title: '已收进通知区',
+        content: '双击通知区里的 DeepSeek 峰谷终端图标可再次显示；若图标被折叠，请点任务栏的 ^ 展开，\n或在「任务栏设置 → 其他系统托盘图标」中把它固定出来。',
+      });
+    } catch {}
+  }
 }
 
-/** 关闭按钮：收进任务栏（双击任务栏图标即可再显示） */
-function minimizeWidget() {
-  if (!win || win.isDestroyed()) return;
-  win.minimize();
+/** 通知区图标：双击恢复窗口，右键应用菜单 */
+function createTray() {
+  if (tray) return;
+  tray = new Tray(appIcon(16));
+  tray.setToolTip('DeepSeek 峰谷终端');
+  tray.on('double-click', () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+  tray.on('right-click', () => openAppMenu());
+  tray.on('click', () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isVisible() && !win.isMinimized()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+  refreshTrayTip();
 }
+
+function refreshTrayTip() {
+  if (!tray) return;
+  const cur = BALANCE.ok ? `${BALANCE.currency === 'CNY' ? '¥' : '$'}${BALANCE.total.toFixed(2)}` : '未同步';
+  const t = readUsageToday();
+  const spendTxt = `¥${Number(STATE.spend || 0).toFixed(4)}${STATE.baselineKnown ? '' : '(部分)'}`;
+  const tok = t.entries ? ` · 今日 ${t.tokens} tok` : '';
+  tray.setToolTip(`DeepSeek 峰谷终端 · ${phaseText()} · 余额 ${cur} · 今日开销 ${spendTxt}${tok}`);
+}
+
+function openAppMenu() {
+  if (tray) tray.popUpContextMenu(buildAppMenu());
+  else if (win && !win.isDestroyed()) buildAppMenu().popup({ window: win });
+}
+
+
 function setRefreshMs(ms) {
   CONFIG.refreshMs = clampNum(ms, 250, 60000, 1000);
   saveConfig();
@@ -1182,10 +1237,6 @@ function checkUpdates(silent) {
   updater.checkForUpdates().catch((e) => { console.error('check failed:', e.message); });
 }
 
-function openAppMenu() {
-  openAppMenu();
-}
-
 function phaseText() {
   try {
     const p = phaseNow();
@@ -1264,11 +1315,11 @@ ipcMain.handle('pricing:sync', async () => {
 });
 ipcMain.handle('app:quit', () => app.quit());
 ipcMain.handle('app:openDataDir', () => shell.openPath(app.getPath('userData')));
-ipcMain.handle('app:hide', () => win && win.hide());
 ipcMain.handle('cfg:get', () => ({ ...CONFIG, pub: publicConfig() }));
 ipcMain.handle('update:check', () => { checkUpdates(false); return true; });
 ipcMain.handle('app:menu', () => { openAppMenu(); return true; });
-ipcMain.handle('app:minimize', () => { minimizeWidget(); return true; });
+ipcMain.handle('app:hide', () => { hideWidget(); return true; });
+ipcMain.handle('app:minimize', () => { hideWidget(); return true; });
 ipcMain.handle('settings:open', () => { openSettingsWindow(); return true; });
 ipcMain.handle('settings:close', (e) => {
   const w = BrowserWindow.fromWebContents(e.sender);
@@ -1339,12 +1390,14 @@ if (!gotLock) {
     if (RELOAD_ARG) win.webContents.on('did-finish-load', () => win.webContents.reload());
     // 小部件上右键 = 应用菜单（已无托盘图标）
     if (win) win.webContents.on('context-menu', () => openAppMenu());
+    createTray();
     // 休眠/唤醒：停/起重绘，避免后台空转
     powerMonitor.on('suspend', () => { if (win) win.webContents.send('cfg', publicConfig()); });
     powerMonitor.on('resume', () => { poll(); });
   });
-  app.on('window-all-closed', () => { app.quit(); });
+  app.on('window-all-closed', () => { if (quitting) app.quit(); });
   app.on('before-quit', () => {
+    quitting = true;
     if (pollTimer) clearTimeout(pollTimer);
     stopGameGuard();
     if (usageServer) { try { usageServer.close(); } catch {} }

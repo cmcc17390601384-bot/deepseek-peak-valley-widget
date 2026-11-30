@@ -318,7 +318,7 @@
     } else if (a === 'settings') {
       window.DS.openSettings();
     } else if (a === 'close') {
-      window.DS.minimize();
+      window.DS.hide();
     } else if (a === 'refresh-now') {
       const vw = await window.DS.refresh();
       if (vw) { S.view = vw; S.cfg = vw.cfg; draw(); }
