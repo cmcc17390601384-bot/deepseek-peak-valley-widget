@@ -17,6 +17,7 @@ const Billing = require('./renderer/billing.js');
 const RELOAD_ARG = process.argv.includes('--reload');
 const SHOT = process.argv.includes('--shot');
 const DEMO = process.argv.includes('--demo');
+if (SHOT) app.commandLine.appendSwitch('force-device-scale-factor', '1');
 // 透明小组件用软件合成更省 CPU（GPU 进程对 448×256 纯属浪费），可用 DS_GPU=1 强制开启
 const USE_GPU = process.env.DS_GPU === '1';
 // 防止窗口被其他窗口遮挡时渲染进程被降级/暂停，导致画布区域短暂空白
@@ -31,7 +32,7 @@ const DEFAULT_CONFIG = {
   apiKey: '',
   refreshMs: 1000,          // 界面刷新（倒计时/时钟）间隔
   apiPollMs: 30000,         // 余额拉取间隔
-  scale: 2,                 // 像素放大倍数（1x=224×128 … 6x）
+  scale: 2,                 // 像素放大倍数（1x=320×178 … 4x=1280×712）
   alwaysOnTop: true,
   autoLaunch: false,        // 开机启动（以系统实际状态为准同步）
   gameGuard: 'topmost',     // 全屏游戏时：off / topmost（取消置顶）/ hide（隐藏）
@@ -77,7 +78,7 @@ function loadConfig() {
   if (!Array.isArray(CONFIG.offPeak) || !CONFIG.offPeak.length) CONFIG.offPeak = DEFAULT_CONFIG.offPeak.slice();
   CONFIG.refreshMs = clampNum(CONFIG.refreshMs, 250, 60000, 1000);
   CONFIG.apiPollMs = clampNum(CONFIG.apiPollMs, 5000, 3600000, 30000);
-  CONFIG.scale = clampNum(CONFIG.scale, 1, 6, 2);
+  CONFIG.scale = clampNum(CONFIG.scale, 1, 4, 2);
   CONFIG.gameGuardPollMs = clampNum(CONFIG.gameGuardPollMs, 1000, 30000, 3000);
   CONFIG.proxyPort = clampNum(CONFIG.proxyPort, 1024, 65535, 7789);
   CONFIG.syncPricingHours = clampNum(CONFIG.syncPricingHours, 1, 168, 12);
@@ -313,7 +314,12 @@ function readUsageToday() {
   const file = usageFile();
   let st;
   try { st = fs.statSync(file); } catch {
-    usageCache = { key: 'miss', hit: 0, miss: 0, out: 0, tokens: 0, entries: 0, cost: 0, peakTokens: 0, offTokens: 0, peakCost: 0, offCost: 0, models: {} };
+    usageCache = {
+      key: 'miss', hit: 0, miss: 0, out: 0, tokens: 0, entries: 0, cost: 0,
+      peakTokens: 0, offTokens: 0, peakCost: 0, offCost: 0, models: {},
+      recent60: 0, lastAt: 0,
+      series: { tok: new Array(12).fill(0), cost: new Array(12).fill(0) },
+    };
     return usageCache;
   }
   const key = `${file}|${st.mtimeMs}|${st.size}|${dayKey()}`;
@@ -336,6 +342,7 @@ function readUsageToday() {
     key, hit: 0, miss: 0, out: 0, tokens: 0, entries: 0, cost: 0,
     peakTokens: 0, offTokens: 0, peakCost: 0, offCost: 0, models: {},
     recent60: 0, lastAt: 0,
+    series: { tok: new Array(12).fill(0), cost: new Array(12).fill(0) },
   };
   for (const line of text.split(/\r?\n/)) {
     const s = line.trim();
@@ -361,6 +368,12 @@ function readUsageToday() {
     // 最近 60 秒的吞吐
     if (t >= Date.now() - 60000) agg.recent60 += hitTok + missTok + outTok;
     if (t > (agg.lastAt || 0)) agg.lastAt = t;
+    // 监视器柱状图数据：RADAR=近 60s 每 5s 的 token；RATE=近 60min 每 5min 的花费
+    const tokTotal = hitTok + missTok + outTok;
+    const bi = Math.floor((Date.now() - t) / 5000);
+    if (bi >= 0 && bi < 12) agg.series.tok[11 - bi] += tokTotal;
+    const ci = Math.floor((Date.now() - t) / 300000);
+    if (ci >= 0 && ci < 12) agg.series.cost[11 - ci] += cost;
     agg.cost += cost;
     agg.entries++;
     if (phaseName === 'peak') { agg.peakTokens += hitTok + missTok + outTok; agg.peakCost += cost; }
@@ -523,6 +536,7 @@ function buildView() {
       coverage,
       rate60,
       lastUsageAt,
+      series: u.series || { tok: new Array(12).fill(0), cost: new Array(12).fill(0) },
       models: u.models || {},
     },
     proxy: { port: CONFIG.proxyPort, url: `http://127.0.0.1:${CONFIG.proxyPort}/v1` },
@@ -800,7 +814,7 @@ let quitting = false;
 let lastGoodPos = null;
 
 function windowSize(scale) {
-  return { width: 224 * scale, height: 128 * scale };
+  return { width: 320 * scale, height: 178 * scale };
 }
 
 function createWindow() {
@@ -825,7 +839,7 @@ function createWindow() {
     fullscreenable: false,
     skipTaskbar: true,          // 不在任务栏主区域出现按钮，只留通知区图标
     alwaysOnTop: !!CONFIG.alwaysOnTop,
-    title: '梁文峰/谷 · 峰谷终端',
+    title: '深潜计量局',
     icon: appIcon(64),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -890,7 +904,7 @@ let snapTimer = null;
 
 /** 按整数倍重设窗口大小（缩放时保持左上角） */
 function applyScale(scale, opts = {}) {
-  CONFIG.scale = clampNum(scale, 1, 6, 2);
+  CONFIG.scale = clampNum(scale, 1, 4, 2);
   saveConfig();
   if (!win || win.isDestroyed()) return;
   const { width, height } = windowSize(CONFIG.scale);
@@ -911,9 +925,9 @@ function scheduleSnap() {
   snapTimer = setTimeout(() => {
     if (!win || win.isDestroyed()) return;
     const [w] = win.getSize();
-    const s = clampNum(Math.round(w / 224), 1, 6, CONFIG.scale);
+    const s = clampNum(Math.round(w / 320), 1, 4, CONFIG.scale);
     if (s !== CONFIG.scale) applyScale(s);
-    else if (w !== 224 * s) applyScale(s);   // 归位到精确整数尺寸
+    else if (w !== 320 * s) applyScale(s);   // 归位到精确整数尺寸
   }, 180);
 }
 
@@ -992,7 +1006,7 @@ function refreshTitle() {
   const tail = t.entries ? ` · 今日 ${t.tokens} tok` : '';
   const guard = gameActive ? ' · 游戏全屏' : '';
   const spent = `¥${Number(STATE.spend || 0).toFixed(4)}${STATE.baselineKnown ? '' : '(部分)'}`;
-  win.setTitle(`DeepSeek 峰谷终端 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur} · 今日开销 ${spent}${tail} · 代理覆盖 ${Math.round(lastCoverage * 100)}%`);
+  win.setTitle(`深潜计量局 v${app.getVersion()} · ${phaseText()} · ${priceText()} · 余额 ${cur} · 今日开销 ${spent}${tail} · 代理覆盖 ${Math.round(lastCoverage * 100)}%`);
   refreshTrayTip();
 }
 
@@ -1016,7 +1030,7 @@ function buildAppMenu() {
     },
     {
       label: '像素放大',
-      submenu: [1, 2, 3, 4, 5].map((s) => ({
+      submenu: [1, 2, 3, 4].map((s) => ({
         label: `${s}x`,
         type: 'radio',
         checked: CONFIG.scale === s,
@@ -1071,7 +1085,7 @@ function hideWidget() {
     try {
       tray.displayBalloon({
         title: '已收进通知区',
-        content: '双击通知区里的 DeepSeek 峰谷终端图标可再次显示；若图标被折叠，请点任务栏的 ^ 展开，\n或在「任务栏设置 → 其他系统托盘图标」中把它固定出来。',
+        content: '双击通知区里的「深潜计量局」图标可再次显示；若图标被折叠，请点任务栏的 ^ 展开，\n或在「任务栏设置 → 其他系统托盘图标」中把它固定出来。',
       });
     } catch {}
   }
@@ -1081,7 +1095,7 @@ function hideWidget() {
 function createTray() {
   if (tray) return;
   tray = new Tray(appIcon(16));
-  tray.setToolTip('DeepSeek 峰谷终端');
+  tray.setToolTip('深潜计量局');
   tray.on('double-click', () => {
     if (!win || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
@@ -1105,7 +1119,7 @@ function refreshTrayTip() {
   const t = readUsageToday();
   const spendTxt = `¥${Number(STATE.spend || 0).toFixed(4)}${STATE.baselineKnown ? '' : '(部分)'}`;
   const tok = t.entries ? ` · 今日 ${t.tokens} tok` : '';
-  tray.setToolTip(`DeepSeek 峰谷终端 · ${phaseText()} · 余额 ${cur} · 今日开销 ${spendTxt}${tok}`);
+  tray.setToolTip(`深潜计量局 · ${phaseText()} · 余额 ${cur} · 今日开销 ${spendTxt}${tok}`);
 }
 
 function openAppMenu() {
@@ -1321,7 +1335,7 @@ ipcMain.handle('cfg:set', (e, patch) => {
   if ('apiKey' in patch) CONFIG.apiKey = String(patch.apiKey || '').trim();
   if ('refreshMs' in patch) CONFIG.refreshMs = clampNum(patch.refreshMs, 250, 60000, 1000);
   if ('apiPollMs' in patch) CONFIG.apiPollMs = clampNum(patch.apiPollMs, 5000, 3600000, 30000);
-  if ('scale' in patch) CONFIG.scale = clampNum(patch.scale, 1, 6, 2);
+  if ('scale' in patch) CONFIG.scale = Math.round(clampNum(patch.scale, 1, 4, 2));
   if ('alwaysOnTop' in patch) { CONFIG.alwaysOnTop = !!patch.alwaysOnTop; if (win) win.setAlwaysOnTop(CONFIG.alwaysOnTop, 'floating'); }
   if ('usagePort' in patch) CONFIG.usagePort = clampNum(patch.usagePort, 1024, 65535, 7788);
   if ('proxyPort' in patch) CONFIG.proxyPort = clampNum(patch.proxyPort, 1024, 65535, 7789);
@@ -1433,7 +1447,7 @@ function openSettingsWindow() {
     maximizable: false,
     fullscreenable: false,
     backgroundColor: '#0B1024',
-    title: '设置 · DeepSeek 峰谷终端',
+    title: '设置 · 深潜计量局',
     icon: appIcon(64),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

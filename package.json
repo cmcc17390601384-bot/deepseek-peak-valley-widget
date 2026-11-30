@@ -1,6 +1,6 @@
 {
   "name": "deepseek-peak-valley-widget",
-  "version": "1.5.0",
+  "version": "2.0.0",
   "description": "16bit 复古 DeepSeek 峰谷计费桌面小组件：峰谷倒计时、余额、今日 token 与开销",
   "author": "YG",
   "license": "MIT",
@@ -23,7 +23,7 @@
   },
   "build": {
     "appId": "com.yg.deepseek.peakvalley",
-    "productName": "DeepSeek峰谷终端",
+    "productName": "深潜计量局",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -32,6 +32,7 @@
       "main.js",
       "preload.js",
       "renderer/**",
+      "assets/**",
       "!**/*.map"
     ],
     "extraResources": [
@@ -63,7 +64,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "DeepSeek峰谷终端",
+      "shortcutName": "深潜计量局",
       "artifactName": "DeepSeekPeakValley-Setup-${version}.exe"
     },
     "portable": {
